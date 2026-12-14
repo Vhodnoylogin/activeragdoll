@@ -1,0 +1,128 @@
+{
+  "version": 1,
+  "product": "planck",
+  "nodes": [
+    {
+      "id": "planck-actor-registry-bcfa8f8",
+      "kind": "symbol",
+      "payload": {
+        "commit": "bcfa8f89f102d32ad15af99f968bcb38e7da531d",
+        "locator": "src/synergy_runtime.cpp:CopyActorPhysics",
+        "title": "Copy coherent actors from the owned generation registry"
+      }
+    },
+    {
+      "id": "planck-coherent-actor-physics-v2-bcfa8f8",
+      "kind": "capability",
+      "payload": {
+        "commit": "bcfa8f89f102d32ad15af99f968bcb38e7da531d",
+        "contract": "8a3346be9d9fb95939ddd4577ea353ef14f29dfb78c823627c774cef3019a939",
+        "key": "actor-physics-sample",
+        "title": "Copied live PLANCK actor/body identity and capture time",
+        "version": "ActorPhysics2-bcfa8f8"
+      }
+    },
+    {
+      "id": "planck-copy-npc-body-identity",
+      "kind": "feature",
+      "payload": {
+        "state": "implemented",
+        "title": "Copy coherent actor and body generation and capture time"
+      }
+    },
+    {
+      "id": "planck-factual-hit-publication",
+      "kind": "feature",
+      "payload": {
+        "state": "implemented",
+        "title": "Publish hit decisions and distinguish actual native handler invocation from attribution"
+      }
+    },
+    {
+      "id": "planck-reported-checkpoint-20261214",
+      "kind": "observation",
+      "payload": {
+        "title": "Archived service-boundaries proposal. The prior copied-body check used bcfa8f8. Current NPC runtime behavior is still open. The player bag does not require PLANCK.",
+        "artifact": "a2eb515d2b63c1d2a6a8ca83fa37f32d7acf8dedef1290894d2c4f0cb629fb78",
+        "locator": "owner-relayed-chat-summary/2026-12-14/sha256-of-summary",
+        "commit": "f0b4843d6a20087b753c2dc4a9fa8b773d370bf3"
+      }
+    },
+    {
+      "id": "planck-synergy-v2-bcfa8f8",
+      "kind": "interface",
+      "payload": {
+        "commit": "bcfa8f89f102d32ad15af99f968bcb38e7da531d",
+        "locator": "include/planck_synergy.h:PlanckSynergyAPI",
+        "title": "CopyActorPhysics and CopyActorSampleTime"
+      }
+    },
+    {
+      "id": "trinity-planck-factual-outcome",
+      "kind": "requirement",
+      "payload": {
+        "entry": "trinity-planck-factual-outcome"
+      }
+    },
+    {
+      "id": "trinity-planck-hit-receipt-post-fix",
+      "kind": "issue",
+      "payload": {
+        "state": "open",
+        "title": "Hit receipt repair lacks exact-branch execution evidence"
+      }
+    }
+  ],
+  "edges": [
+    {
+      "relation": "affects",
+      "source_id": "trinity-planck-hit-receipt-post-fix",
+      "target_id": "planck-factual-hit-publication"
+    },
+    {
+      "relation": "belongs-to",
+      "source_id": "planck-actor-registry-bcfa8f8",
+      "target_id": "planck"
+    },
+    {
+      "relation": "belongs-to",
+      "source_id": "planck-coherent-actor-physics-v2-bcfa8f8",
+      "target_id": "planck"
+    },
+    {
+      "relation": "belongs-to",
+      "source_id": "planck-copy-npc-body-identity",
+      "target_id": "planck"
+    },
+    {
+      "relation": "belongs-to",
+      "source_id": "planck-factual-hit-publication",
+      "target_id": "planck"
+    },
+    {
+      "relation": "belongs-to",
+      "source_id": "planck-synergy-v2-bcfa8f8",
+      "target_id": "planck"
+    },
+    {
+      "relation": "delegates-to",
+      "source_id": "planck-synergy-v2-bcfa8f8",
+      "target_id": "planck-actor-registry-bcfa8f8"
+    },
+    {
+      "relation": "observed-on",
+      "source_id": "planck-reported-checkpoint-20261214",
+      "target_id": "planck-copy-npc-body-identity"
+    },
+    {
+      "relation": "provides",
+      "source_id": "planck-copy-npc-body-identity",
+      "target_id": "planck-coherent-actor-physics-v2-bcfa8f8"
+    },
+    {
+      "relation": "specifies",
+      "source_id": "trinity-planck-factual-outcome",
+      "target_id": "planck-factual-hit-publication"
+    }
+  ]
+}
