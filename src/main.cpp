@@ -672,9 +672,10 @@ NiTransform g_currentGrabTransforms[2]{};
 
 UInt16 g_playerCollisionGroup = 0;
 
-inline bool IsLeftRigidBody(hkpRigidBody *rigidBody)
+inline bool IsLeftRigidBody(hkpRigidBody *rigidBody, PlanckSynergy::HandPartContactScope& partContact)
 {
-    if(PlanckSynergy::PhysicalHandPart(reinterpret_cast<uintptr_t>(rigidBody))==HIGGS_HAND_LEFT)return true;
+    if (const auto side = partContact.PhysicalHand(reinterpret_cast<uintptr_t>(rigidBody)))
+        return side == HIGGS_HAND_LEFT;
     bhkRigidBody *wrapper = (bhkRigidBody *)rigidBody->m_userData;
     if (!wrapper) return false;
     return wrapper == g_leftHand || wrapper == g_leftWeapon || wrapper == g_leftHeldRigidBody;
@@ -687,9 +688,9 @@ inline bool IsPlayerWeaponRigidBody(hkpRigidBody *rigidBody)
     return wrapper == g_leftWeapon || wrapper == g_rightWeapon;
 }
 
-inline bool IsPlayerHandRigidBody(hkpRigidBody *rigidBody)
+inline bool IsPlayerHandRigidBody(hkpRigidBody *rigidBody, PlanckSynergy::HandPartContactScope& partContact)
 {
-    if(PlanckSynergy::PhysicalHandPart(reinterpret_cast<uintptr_t>(rigidBody)))return true;
+    if (partContact.PhysicalHand(reinterpret_cast<uintptr_t>(rigidBody))) return true;
     bhkRigidBody *wrapper = (bhkRigidBody *)rigidBody->m_userData;
     if (!wrapper) return false;
     return wrapper == g_leftHand || wrapper == g_rightHand;
@@ -702,14 +703,14 @@ inline bool IsHeldRigidBody(hkpRigidBody *rigidBody)
     return wrapper == g_leftHeldRigidBody || wrapper == g_rightHeldRigidBody;
 }
 
-inline bool IsHiggsRigidBody(hkpRigidBody *rigidBody)
+inline bool IsHiggsRigidBody(hkpRigidBody *rigidBody, PlanckSynergy::HandPartContactScope& partContact)
 {
     UInt32 collisionLayer = GetCollisionLayer(rigidBody);
     bool isHeld = IsHeldRigidBody(rigidBody);
     if (collisionLayer != g_higgsCollisionLayer && !isHeld) {
         return false;
     }
-    return IsPlayerHandRigidBody(rigidBody) || IsPlayerWeaponRigidBody(rigidBody) || isHeld;
+    return IsPlayerHandRigidBody(rigidBody, partContact) || IsPlayerWeaponRigidBody(rigidBody) || isHeld;
 }
 
 inline bool IsHittableCharController(TESObjectREFR *refr)
@@ -2291,7 +2292,7 @@ struct PhysicsListener :
                     Actor *actor = DYNAMIC_CAST(bipedRefr, TESObjectREFR, Actor);
                     hkpRigidBody *hittingBody = isABiped ? rigidBodyB : rigidBodyA;
 
-                    if (Config::options.disableBipedClutterCollisionWithNonMoveableObjects && !IsMoveableEntity(hittingBody) && !IsHiggsRigidBody(hittingBody) && IsActiveActor(actor)) {
+                    if (Config::options.disableBipedClutterCollisionWithNonMoveableObjects && !IsMoveableEntity(hittingBody) && !IsHiggsRigidBody(hittingBody, partContact) && IsActiveActor(actor)) {
                         evnt.m_contactPointProperties->m_flags |= hkpContactPointProperties::CONTACT_IS_DISABLED;
                         return;
                     }
@@ -2322,7 +2323,7 @@ struct PhysicsListener :
                             Actor *actor = DYNAMIC_CAST(isAActor ? refrA : refrB, TESObjectREFR, Actor);
                             hkpRigidBody *hittingBody = isAActor ? rigidBodyB : rigidBodyA;
 
-                            if (Config::options.doClutterVsBipedCollisionDamage && !IsHiggsRigidBody(hittingBody) && !physicsHitCooldownTargets.count({ actor, hittingBody })) {
+                            if (Config::options.doClutterVsBipedCollisionDamage && !IsHiggsRigidBody(hittingBody, partContact) && !physicsHitCooldownTargets.count({ actor, hittingBody })) {
                                 bhkRigidBody *collidingRigidBody = (bhkRigidBody *)hittingBody->m_userData;
                                 // Different hit speed / mass thresholds for stuff thrown by the player vs random stuff colliding (for non-player thrown stuff, just use the base game's minimums)
                                 Actor *aggressor = g_higgsLingeringRigidBodies.count(collidingRigidBody) ? *g_thePlayer : nullptr;
@@ -2378,8 +2379,8 @@ struct PhysicsListener :
             }
         }
 
-        bool isAhiggs = IsHiggsRigidBody(rigidBodyA);
-        bool isBhiggs = IsHiggsRigidBody(rigidBodyB);
+        bool isAhiggs = IsHiggsRigidBody(rigidBodyA, partContact);
+        bool isBhiggs = IsHiggsRigidBody(rigidBodyB, partContact);
         if (!isAhiggs && !isBhiggs) return; // Every collision we care about involves a rigidbody involved with higgs (hand, weapon, held object)
 
         bool isAheld = IsHeldRigidBody(rigidBodyA);
@@ -2467,7 +2468,7 @@ struct PhysicsListener :
         }
 
         UInt32 hitLayer = hitRigidBody == rigidBodyA ? layerA : layerB;
-        bool isLeft = IsLeftRigidBody(hittingRigidBody);
+        bool isLeft = IsLeftRigidBody(hittingRigidBody, partContact);
 
         if (hitCooldownTargets[isLeft].count(hitRefr)) {
             // refr is currently under a hit cooldown, so disable the contact point and gtfo
@@ -2608,8 +2609,8 @@ struct PhysicsListener :
         hkpRigidBody *rigidBodyB = evnt.m_bodies[1];
         PlanckSynergy::HandPartContactScope partContact(reinterpret_cast<uintptr_t>(rigidBodyA),reinterpret_cast<uintptr_t>(rigidBodyB));
 
-        bool isAhiggs = IsHiggsRigidBody(rigidBodyA);
-        bool isBhiggs = IsHiggsRigidBody(rigidBodyB);
+        bool isAhiggs = IsHiggsRigidBody(rigidBodyA, partContact);
+        bool isBhiggs = IsHiggsRigidBody(rigidBodyB, partContact);
         if (!isAhiggs && !isBhiggs) return; // Every collision we care about involves a rigidbody involved with higgs (hand, weapon, held object)
 
         if (isAhiggs && isBhiggs) return; // Both objects are on the higgs layer
@@ -2677,8 +2678,8 @@ struct PhysicsListener :
             // This can happen even if the held "object" is part of the character's ragdoll.
             // So keep the collision tracked (in case we re-grab the object) but don't truly count it. It will be removed either way when the collision is removed, held or not.
 
-            bool isAhiggs = IsHiggsRigidBody(bodyA);
-            bool isBhiggs = IsHiggsRigidBody(bodyB);
+            bool isAhiggs = IsHiggsRigidBody(bodyA, partContact);
+            bool isBhiggs = IsHiggsRigidBody(bodyB, partContact);
             if (!isAhiggs && !isBhiggs) continue;
 
             hkpRigidBody *collidedBody = isAhiggs ? bodyB : bodyA;
@@ -2690,10 +2691,10 @@ struct PhysicsListener :
 
             if (TESObjectREFR *collidedRef = GetRefFromCollidable(collidedBody->getCollidable())) {
                 hkpRigidBody *collidingBody = collidedBody == bodyA ? bodyB : bodyA;
-                bool isLeft = IsLeftRigidBody(collidingBody);
+                bool isLeft = IsLeftRigidBody(collidingBody, partContact);
 
                 collidedRefs[isLeft].insert(collidedRef);
-                if (IsPlayerHandRigidBody(collidingBody)) {
+                if (IsPlayerHandRigidBody(collidingBody, partContact)) {
                     handCollidedRefs[isLeft].insert(collidedRef);
                 }
 

@@ -94,7 +94,7 @@ def generate(out):
         "/*@RESTORE_CONSTRAINTS@*/": block(main, "void RestoreAndClearPendingConstraintSnapshot(ActiveRagdoll &ragdoll, hkbRagdollDriver *driver, bool blockPivotMotion = false)"),
         "/*@GRADUAL_PIVOT@*/": block(main[gradual_start:], "if (allowPivotMotion)"),
     })
-    fixture("hand_parts", {"/*@CLASSIFICATION@*/": "\n".join(block(main, "inline bool " + name + "(hkpRigidBody *rigidBody)") for name in (
+    fixture("hand_parts", {"/*@CLASSIFICATION@*/": "\n".join(block(main, "inline bool " + name + "(hkpRigidBody *rigidBody") for name in (
         "IsLeftRigidBody", "IsPlayerWeaponRigidBody", "IsPlayerHandRigidBody", "IsHeldRigidBody", "IsHiggsRigidBody"))})
     callback = main[main.index("virtual void contactPointCallback(const hkpContactPointEvent &evnt) override"):]
     fixture("own_contact", {

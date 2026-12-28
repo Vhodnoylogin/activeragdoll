@@ -23,46 +23,90 @@ HIGGS_HandStatus HIGGS_HAND_CALL Resolve(uint64_t body,HIGGS_HandPartAttribution
     auto it=parts.find(body);if(it==parts.end())return HIGGS_HAND_NOT_FOUND;*out=it->second;return HIGGS_HAND_OK;
 }
 int main(){
+    using PlanckSynergy::HandPartContactScope;
     assert(hand_parts_c_contract());
-    hkpRigidBody palm{reinterpret_cast<uintptr_t>(&leftPalm)},weapon{reinterpret_cast<uintptr_t>(&rightWeapon)},held{reinterpret_cast<uintptr_t>(&rightHeld)},foreign;
-    assert(IsPlayerHandRigidBody(&palm)&&IsLeftRigidBody(&palm)&&IsHiggsRigidBody(&palm));
-    assert(IsPlayerWeaponRigidBody(&weapon)&&IsHiggsRigidBody(&weapon)&&!IsPlayerHandRigidBody(&weapon));
-    assert(IsHeldRigidBody(&held)&&IsHiggsRigidBody(&held)&&!IsPlayerHandRigidBody(&held));
-    assert(!IsHiggsRigidBody(&foreign)&&!IsPlayerHandRigidBody(&foreign));
+    hkpRigidBody palm{reinterpret_cast<uintptr_t>(&leftPalm)},weapon{reinterpret_cast<uintptr_t>(&rightWeapon)},
+        held{reinterpret_cast<uintptr_t>(&rightHeld)},foreign;
+    const auto key=[](const hkpRigidBody* body){return reinterpret_cast<uintptr_t>(body);};
+    const auto isHiggs=[&](hkpRigidBody& body){
+        HandPartContactScope contact(key(&body),0);
+        return IsHiggsRigidBody(&body,contact);
+    };
+    {
+        HandPartContactScope contact(key(&palm),key(&weapon));
+        assert(IsPlayerHandRigidBody(&palm,contact)&&IsLeftRigidBody(&palm,contact)&&IsHiggsRigidBody(&palm,contact));
+        assert(IsPlayerWeaponRigidBody(&weapon)&&IsHiggsRigidBody(&weapon,contact)&&!IsPlayerHandRigidBody(&weapon,contact));
+    }
+    {
+        HandPartContactScope contact(key(&held),key(&foreign));
+        assert(IsHeldRigidBody(&held)&&IsHiggsRigidBody(&held,contact)&&!IsPlayerHandRigidBody(&held,contact));
+        assert(!IsHiggsRigidBody(&foreign,contact)&&!IsPlayerHandRigidBody(&foreign,contact));
+    }
     HIGGS_HandPartsNativeInterface table{sizeof(table),HIGGS_HAND_PARTS_NATIVE_ABI_VERSION,0,Resolve};
     auto malformed=table;malformed.abiVersion=1;assert(!PlanckSynergy::InstallHandPartResolver(malformed));
     malformed=table;--malformed.structSize;assert(!PlanckSynergy::InstallHandPartResolver(malformed));
+    malformed=table;++malformed.structSize;assert(!PlanckSynergy::InstallHandPartResolver(malformed));
     malformed=table;malformed.ResolveBody=nullptr;assert(!PlanckSynergy::InstallHandPartResolver(malformed));
-    assert(PlanckSynergy::InstallHandPartResolver(table)); // Valid early capability0 table.
-    hkpRigidBody leftFinger,rightFinger;const auto leftKey=reinterpret_cast<uintptr_t>(&leftFinger),rightKey=reinterpret_cast<uintptr_t>(&rightFinger);
-    parts[leftKey]={sizeof(HIGGS_HandPartAttribution),HIGGS_HAND_LEFT,1,44,9,11,22,3,4};
-    parts[rightKey]={sizeof(HIGGS_HandPartAttribution),HIGGS_HAND_RIGHT,2,44,9,12,23,3,4};
-    assert(!IsHiggsRigidBody(&leftFinger)&&IsHiggsRigidBody(&palm));
+    assert(PlanckSynergy::InstallHandPartResolver(table)); // An early table can advertise capability zero.
+
+    hkpRigidBody leftFinger,rightFinger;
+    const auto leftKey=key(&leftFinger),rightKey=key(&rightFinger);
+    const HIGGS_HandPartAttribution left{sizeof(HIGGS_HandPartAttribution),HIGGS_HAND_LEFT,1,44,9,11,22,3,4};
+    const HIGGS_HandPartAttribution right{sizeof(HIGGS_HandPartAttribution),HIGGS_HAND_RIGHT,2,44,9,12,23,3,4};
+    parts[leftKey]=left;
+    parts[rightKey]=right;
+    assert(!isHiggs(leftFinger)&&isHiggs(palm));
     ready=true;
-    assert(IsHiggsRigidBody(&leftFinger)&&IsPlayerHandRigidBody(&leftFinger)&&IsLeftRigidBody(&leftFinger));
-    assert(IsHiggsRigidBody(&rightFinger)&&IsPlayerHandRigidBody(&rightFinger)&&!IsLeftRigidBody(&rightFinger));
-    assert(!IsHeldRigidBody(&leftFinger)&&!IsPlayerWeaponRigidBody(&leftFinger));
-    assert(leftFinger.m_userData==0&&rightFinger.m_userData==0); // Provider key is resolved before legacy userData lookup.
+    // Neither unrelated bodies nor early returns should touch the provider.
+    leftFinger.layer=42;
+    rightFinger.layer=45;
     {
-        PlanckSynergy::HandPartContactScope contact(leftKey,rightKey);
-        const auto captured=calls;
-        assert(IsHiggsRigidBody(&leftFinger));parts.erase(leftKey);
-        assert(IsLeftRigidBody(&leftFinger)&&IsPlayerHandRigidBody(&leftFinger)&&calls==captured);
-        {
-            PlanckSynergy::HandPartContactScope nested(leftKey,rightKey);
-            assert(!IsHiggsRigidBody(&leftFinger));
-        }
-        assert(IsLeftRigidBody(&leftFinger)); // Nested processing restores the outer observation.
+        const auto before=calls;
+        HandPartContactScope contact(leftKey,rightKey);
+        assert(!IsHiggsRigidBody(&leftFinger,contact)&&!IsHiggsRigidBody(&rightFinger,contact));
+        assert(!contact.PhysicalHand(0)&&!contact.PhysicalHand(key(&foreign))&&calls==before);
     }
-    assert(!IsHiggsRigidBody(&leftFinger));
-    parts[leftKey]={sizeof(HIGGS_HandPartAttribution),HIGGS_HAND_LEFT,1,44,9,11,22,3,4};
-    rightFinger.layer=42;assert(!IsHiggsRigidBody(&rightFinger));rightFinger.layer=56;
-    parts[leftKey].physicalHand=3;assert(!IsHiggsRigidBody(&leftFinger));parts[leftKey].physicalHand=HIGGS_HAND_LEFT;
-    parts[leftKey].bodyGeneration=0;assert(!IsHiggsRigidBody(&leftFinger));parts[leftKey].bodyGeneration=11;
-    parts.erase(leftKey);assert(!IsHiggsRigidBody(&leftFinger));
+    leftFinger.layer=56;
+    {
+        const auto before=calls;
+        HandPartContactScope contact(leftKey,rightKey);
+        assert(IsHiggsRigidBody(&leftFinger,contact)&&!IsHiggsRigidBody(&rightFinger,contact));
+        parts.erase(leftKey);
+        assert(IsLeftRigidBody(&leftFinger,contact)&&IsPlayerHandRigidBody(&leftFinger,contact)&&calls==before+1);
+        {
+            HandPartContactScope nested(leftKey,rightKey);
+            assert(!IsHiggsRigidBody(&leftFinger,nested));
+            parts[leftKey]=right;
+            assert(!IsPlayerHandRigidBody(&leftFinger,nested)&&calls==before+2);
+        }
+        assert(IsLeftRigidBody(&leftFinger,contact)&&calls==before+2);
+    }
+    rightFinger.layer=56;
+    parts[leftKey]=left;
+    {
+        const auto before=calls;
+        HandPartContactScope contact(leftKey,rightKey);
+        assert(IsHiggsRigidBody(&leftFinger,contact)&&IsPlayerHandRigidBody(&leftFinger,contact)&&IsLeftRigidBody(&leftFinger,contact));
+        assert(IsHiggsRigidBody(&rightFinger,contact)&&IsPlayerHandRigidBody(&rightFinger,contact)&&!IsLeftRigidBody(&rightFinger,contact));
+        assert(calls==before+2);
+    }
+    assert(!IsHeldRigidBody(&leftFinger)&&!IsPlayerWeaponRigidBody(&leftFinger));
+    assert(leftFinger.m_userData==0&&rightFinger.m_userData==0);
+    parts[leftKey].physicalHand=3;assert(!isHiggs(leftFinger));parts[leftKey]=left;
+    parts[leftKey].bodyGeneration=0;assert(!isHiggs(leftFinger));parts[leftKey]=left;
+    ++parts[leftKey].structSize;assert(!isHiggs(leftFinger));
+    parts.erase(leftKey);assert(!isHiggs(leftFinger));
+
+    // A prepared part may have revision zero. A new contact re-resolves
+    // ownership even on address reuse. Explicit right attribution wins.
     parts[leftKey]={sizeof(HIGGS_HandPartAttribution),HIGGS_HAND_RIGHT,7,44,10,90,91,0,4};
-    assert(IsHiggsRigidBody(&leftFinger)&&!IsLeftRigidBody(&leftFinger)); // Fresh resolution, no cached side/lifetime.
-    const auto before=calls;assert(PlanckSynergy::PhysicalHandPart(leftKey)==HIGGS_HAND_RIGHT&&calls==before+1);
-    throwing=true;assert(!IsHiggsRigidBody(&leftFinger)&&IsHiggsRigidBody(&palm));
-    std::cout<<"PASS actual PLANCK palm/weapon/held and articulated-part classification, early readiness, validation, fresh lifetime attribution and safe fallback\n";
+    {
+        HandPartContactScope contact(leftKey,rightKey);
+        assert(IsHiggsRigidBody(&leftFinger,contact)&&!IsLeftRigidBody(&leftFinger,contact));
+        leftFinger.m_userData=reinterpret_cast<uintptr_t>(&leftPalm);
+        assert(!IsLeftRigidBody(&leftFinger,contact));
+        leftFinger.m_userData=0;
+    }
+    throwing=true;assert(!isHiggs(leftFinger)&&isHiggs(palm));
+    std::cout<<"PASS actual PLANCK palm, weapon, held and part classification, scoped reads, nested queries, lifetime reuse and safe fallback\n";
 }

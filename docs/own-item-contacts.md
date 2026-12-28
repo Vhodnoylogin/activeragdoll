@@ -8,4 +8,18 @@ Only contacts that reach PLANCK's existing listener, are potential and are not a
 
 The headers under `include/higgs_contracts/` are separately negotiated additions. `source-pins.json` records their source snapshot; original 001 remains unchanged. The cosmetic consumer polls HIGGS in a safe phase, chooses audio and uses ordinary HIGGS haptics. No audio assets, hardware pulses or in-game qualification are supplied here.
 
-The [self-contained offline runner](../test/README.md) compiles the current own-item forwarding and hand-part functions with explicit engine doubles. It checks the copied evidence and optional-provider fallback, not real solver contacts.
+### Articulated hand attribution
+
+The separate v2 `HIGGS_QueryHandPartsNativeInterface` supplies a physical
+side for an articulated part. PLANCK checks its existing layer and held-body
+conditions first. Each surviving body is queried on demand at most once
+per pair. Both success and absence are local to that contact, including
+nested callbacks. No borrowed key or provider result is kept for the next
+collision. A valid explicit side takes precedence over the legacy wrapper
+test. A missing or unavailable resolver preserves that test.
+
+The two single-body lookups do not imply a shared sample number. For
+paired cosmetic evidence HIGGS resolves both endpoints in its own single
+snapshot through the forwarding route above.
+
+The [self-contained offline runner](../test/README.md) compiles the current own-item forwarding and hand-part functions with explicit engine doubles. It checks the copied evidence, query counts and optional-provider fallback. Real solver contacts require a game test.
