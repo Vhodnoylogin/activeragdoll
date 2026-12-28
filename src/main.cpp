@@ -4591,13 +4591,19 @@ void PublishSynergyActor(Actor* actor)
             BSWriteLocker worldLock(&world->worldLock);
             const auto observedAtNs = PlanckSynergy::MonotonicNowNs();
             std::vector<PlanckSynergy::BodySample> samples;
-            for (UInt32 graphIndex=0; graphIndex<graphManager.ptr->graphs.size; ++graphIndex) {
+            for (UInt32 graphIndex=0; graphIndex<graphManager.ptr->graphs.size &&
+                 samples.size()<=PlanckSynergy::MaxBodies; ++graphIndex) {
                 BShkbAnimationGraph* graph=graphManager.ptr->graphs.GetData()[graphIndex].ptr;
                 hkbRagdollDriver* driver=graph ? graph->character.ragdollDriver : nullptr;
                 if (!driver || !driver->ragdoll || !GetActiveRagdollFromDriver(driver)) continue;
                 hkaRagdollInstance* ragdoll=driver->ragdoll;
-                if (!ragdoll->m_rigidBodies.getSize() || ragdoll->getWorld()!=world->world.val()) continue;
-                for (int i=0; i<ragdoll->m_rigidBodies.getSize(); ++i) {
+                const int count = ragdoll->m_rigidBodies.getSize();
+                if (count <= 0 || ragdoll->getWorld()!=world->world.val()) continue;
+                if (samples.empty())
+                    samples.reserve((std::min)(static_cast<size_t>(count), PlanckSynergy::MaxBodies + 1));
+                // Include the first excess body so publication invalidates an
+                // oversized actor. A truncated sample would retain false keys.
+                for (int i=0; i<count && samples.size()<=PlanckSynergy::MaxBodies; ++i) {
                     hkpRigidBody* body=ragdoll->m_rigidBodies[i];
                     if (!body || body->getWorld()!=world->world.val()) continue;
                     PlanckSynergy::BodySample sample;
@@ -4619,12 +4625,13 @@ void PublishSynergyActor(Actor* actor)
                         state.capsuleRadius=shape->m_radius;
                     }
                     CaptureSynergyList(sample,body);
-                    samples.push_back(sample);
+                    samples.push_back(std::move(sample));
                 }
             }
-            PlanckSynergy::PublishActor(handle,reinterpret_cast<uintptr_t>(actor->GetNiNode()),
+            const auto model = reinterpret_cast<uintptr_t>(actor->GetNiNode());
+            PlanckSynergy::PublishActor(handle,model,
                 Actor_IsInRagdollState(actor),*g_currentFrameCounter,g_synergyPhysicsTick.load(),g_currentFrameTime,samples,&events,observedAtNs);
-            PlanckSynergy::ProcessActorGeometry(handle,reinterpret_cast<uintptr_t>(actor->GetNiNode()),
+            PlanckSynergy::ProcessActorGeometry(handle,model,
                 samples,ApplySynergyGeometry,static_cast<bhkWorld*>(world),&events);
         }
     }

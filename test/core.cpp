@@ -358,6 +358,66 @@ void SelectedBodyPhysics() {
     assert(api->ReleaseClient(owner) == PLANCK_OK);
     reject(owner, next, PLANCK_INVALID);
 }
+void RefreshPublications() {
+    Reset();
+    const auto owner = Client("publication.refresh");
+    auto live = Bodies();
+    auto& part = live.front();
+    part.state.capsule = 0;
+    part.listIdentity = part.rootShape = 900;
+    part.world = 18;
+    DeferredEvents events;
+    const auto publish = [&]() {
+        events.clear();
+        PublishActor(42, 999, false, 10, 20, 1., live, &events);
+        return Copy(owner);
+    };
+    auto makeList = [&](uint32_t count) {
+        part.children.resize(count);
+        for (uint32_t i = 0; i < count; ++i) {
+            auto& child = part.children[i];
+            child.identity = 700 + i;
+            child.state = {sizeof(PlanckShapeChild), i, PLANCK_SHAPE_CAPSULE, 1, i, 0,
+                           {}, {0,0,.5f}, .1f, 0};
+        }
+    };
+    makeList(1);
+    auto first = publish();
+    assert(events.size() == 1 && first.geometryRevision == 1);
+    part.state.worldPosition.x = .75f;
+    part.state.body = {};
+    part.state.geometryRevision = 333;
+    auto moved = publish();
+    assert(events.empty() && moved.sample != first.sample && moved.worldPosition.x == .75f);
+    assert(moved.body.bodyGeneration == first.body.bodyGeneration && moved.geometryRevision == 1);
+
+    uint64_t revision = 1;
+    const auto checkChildren = [&](uint32_t count) {
+        const auto row = publish();
+        ++revision;
+        assert(row.geometryRevision == revision && row.body.bodyGeneration == first.body.bodyGeneration);
+        assert(events.size() == 1 && events[0].type == PLANCK_ACTOR_CHANGED);
+        PlanckBodyGeometry geometry{sizeof(geometry)};
+        std::vector<PlanckShapeChild> children(count, PlanckShapeChild{sizeof(PlanckShapeChild)});
+        uint32_t needed = 0;
+        assert(GetCompoundGeometryAPI()->CopyBodyGeometry(owner, first.body, &geometry, children.data(),
+                                                         count, &needed) == PLANCK_OK);
+        assert(needed == count && geometry.sample == row.sample && geometry.geometryRevision == revision);
+        assert(children.back().index == count - 1 && children.back().enabled == part.children.back().state.enabled);
+        assert(publish().geometryRevision == revision && events.empty());
+    };
+    makeList(20); checkChildren(20);
+    makeList(2); checkChildren(2);
+    part.children.back().state.enabled = 0; checkChildren(2);
+    ++part.rootShape; checkChildren(2);
+    ++part.world;
+    const auto replacement = publish();
+    assert(replacement.geometryRevision == 1 && replacement.body.actor.actorGeneration != first.body.actor.actorGeneration);
+    PlanckActorPhysics actor{sizeof(actor)};
+    PlanckBodyPhysics stale{sizeof(stale)};
+    assert(api->CopyBodyPhysics(owner, first.body, &actor, &stale) == PLANCK_STALE);
+    assert(api->ReleaseClient(owner) == PLANCK_OK);
+}
 void HitObservationCapacity() {
     Reset();
     const auto owner = Client("hit.observer");
@@ -381,4 +441,20 @@ void HitObservationCapacity() {
     assert(events.count==257 && Hit().hitId && events.count==259);
     assert(api->ReleaseClient(owner)==PLANCK_OK);
 }
-int main(){SampleClock();SelectedBodyPhysics();Lifecycle();CoherentSnapshotsAndLoading();HitPolicies();HitPolicyCandidate();HitObservationCapacity();Drainage();GeometryRequests();PhysicalBridge();InvalidationDuringPolicy();std::cout<<"PASS PLANCK production core, C consumer, lifecycle, coherent snapshots/loading, hit gates, geometry commitments, native endpoint bridge, cancellation interleavings and callback drainage\n";}
+int main() {
+    SampleClock();
+    SelectedBodyPhysics();
+    RefreshPublications();
+    Lifecycle();
+    CoherentSnapshotsAndLoading();
+    HitPolicies();
+    HitPolicyCandidate();
+    HitObservationCapacity();
+    Drainage();
+    GeometryRequests();
+    PhysicalBridge();
+    InvalidationDuringPolicy();
+    std::cout << "PASS PLANCK production core, C consumer, lifecycle, coherent snapshots/loading, "
+                 "shape refresh, hit gates, geometry commitments, native endpoint bridge, "
+                 "cancellation interleavings and callback drainage\n";
+}

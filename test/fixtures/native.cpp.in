@@ -326,7 +326,24 @@ int main(){
     assert(api->ReleaseLease(other,request)==PLANCK_OK);
     PlanckSynergy::InvalidateBody(reinterpret_cast<uintptr_t>(listBody));RetireSynergyGeometry(reinterpret_cast<uintptr_t>(listBody));
     assert(!adoptedList->m_userData&&!adoptedList->m_childInfo[0].m_shape->m_userData&&!adoptedList->m_childInfo[1].m_shape->m_userData);
-    delete listBody;ragdoll.m_rigidBodies.clear();assert(api->ReleaseClient(other)==PLANCK_OK);
+    delete listBody;ragdoll.m_rigidBodies.clear();
+    // An over-cap actor cannot leave a seemingly usable prefix behind.
+    std::vector<hkpRigidBody> crowded(PlanckSynergy::MaxBodies + 1);
+    for (auto& part : crowded) {
+        part.world = &world;
+        part.collidable.m_shape = &shape;
+        ragdoll.m_rigidBodies.push_back(&part);
+    }
+    auto* excess = ragdoll.m_rigidBodies.back();
+    ragdoll.m_rigidBodies.pop_back();
+    PublishSynergyActor(&target);
+    assert(api->CopyActorPhysics(other,42,&a,nullptr,0,&needed)==PLANCK_BUFFER);
+    assert(needed==PlanckSynergy::MaxBodies);
+    ragdoll.m_rigidBodies.push_back(excess);
+    PublishSynergyActor(&target);
+    assert(api->CopyActorPhysics(other,42,&a,nullptr,0,&needed)==PLANCK_NOT_FOUND);
+    ragdoll.m_rigidBodies.clear();
+    assert(api->ReleaseClient(other)==PLANCK_OK);
     std::cout<<"PASS actual-source clutter, scoped endpoints, direct/compound clone adoption, revisions, deferred/closing ownership, alias/partial refusal, disabled/filter/AABB preservation and all wrapper retirement paths\n";
 
 }

@@ -5,9 +5,11 @@
 #include "planck_compound_api.h"
 #include "planck_contacts.h"
 #include "planck_hit_application.h"
+#include <cstddef>
 #include <cstdint>
 #include <vector>
 namespace PlanckSynergy {
+    inline constexpr std::size_t MaxBodies = 256;
     struct ShapeChildSample { uintptr_t identity=0;PlanckShapeChild state{}; };
     struct BodySample {
         uintptr_t identity=0,lineage=0;PlanckBodyPhysics state{};

@@ -16,12 +16,14 @@
 
 namespace PlanckSynergy {
 namespace {
-constexpr size_t MaxClients=64, MaxResources=512, MaxBodies=256, MaxActors=512, MaxHits=256;
+constexpr size_t MaxClients=64, MaxResources=512, MaxActors=512, MaxHits=256;
 constexpr uint64_t EventMask=255;
 struct Client { std::string id; bool closing=false; };
 struct ActorState {
     uintptr_t model=0;PlanckActorPhysics state{};std::vector<BodySample> bodies;
     PlanckDriveSnapshot drive{};std::vector<PlanckDriveBody> driveBodies;
+    // Set on admission, cleared only after a locked scan finds no outstanding work.
+    bool geometryPending=false;
 };
 std::atomic<uint32_t> watchedContacts{0};
 struct ContactWatch {
@@ -100,11 +102,14 @@ bool SameChildren(const BodySample& a,const BodySample& b){
     }
     return true;
 }
-bool SameGeometry(const BodySample& a, const BodySample& b) {
-    return a.rootShape == b.rootShape && SameChildren(a, b) &&
+bool SameShapeData(const BodySample& a, const BodySample& b) {
+    return SameChildren(a, b) &&
         a.state.capsule == b.state.capsule && a.state.capsuleRadius == b.state.capsuleRadius &&
         std::memcmp(&a.state.capsuleA, &b.state.capsuleA, sizeof(PlanckVec3)) == 0 &&
         std::memcmp(&a.state.capsuleB, &b.state.capsuleB, sizeof(PlanckVec3)) == 0;
+}
+bool SameGeometry(const BodySample& a, const BodySample& b) {
+    return a.rootShape == b.rootShape && SameShapeData(a, b);
 }
 PlanckStatus ClientStatus(Registry& r,PlanckToken client,bool closing=false) {
     auto it=r.clients.find(client);
@@ -413,7 +418,8 @@ PlanckStatus QueueGeometry(PlanckToken owner,const PlanckGeometryRequest& reques
     std::vector<PlanckCapsuleEdit> edits,PlanckToken* output){
     auto& r=State();std::lock_guard guard(r.lock);auto status=ClientStatus(r,owner);if(status)return status;
     if(!(edits.empty()?r.geometryAvailable:r.compoundAvailable))return PLANCK_UNSUPPORTED;
-    auto* body=FindBody(r,request.body);if(!body)return PLANCK_STALE;
+    auto* actor=FindActor(r,request.body.actor);
+    auto* body=FindBody(actor,request.body);if(!body)return PLANCK_STALE;
     if(edits.empty() ? !body->state.capsule : !body->listIdentity||body->children.empty())return PLANCK_UNSUPPORTED;
     if(body->state.geometryRevision!=request.expectedRevision)return PLANCK_STALE;
     if(body->state.geometryRevision==(std::numeric_limits<uint64_t>::max)())return PLANCK_LIMIT;
@@ -425,7 +431,9 @@ PlanckStatus QueueGeometry(PlanckToken owner,const PlanckGeometryRequest& reques
     auto res=std::make_shared<Resource>();res->kind=Kind::Geometry;res->owner=owner;res->edits=std::move(edits);
     res->geometry=request;
     res->result={sizeof(PlanckRequestResult),PLANCK_REQUEST_ACCEPTED,id,0,r.epoch,PLANCK_OK,0,body->state.geometryRevision};
-    r.resources.emplace(id,res);*output=id;return PLANCK_OK;
+    r.resources.emplace(id,res);
+    actor->geometryPending=true;
+    *output=id;return PLANCK_OK;
 }
 PlanckStatus RequestGeometry(PlanckToken owner,const PlanckGeometryRequest* proposal,PlanckToken* output) {
     if(output)*output=0;
@@ -861,8 +869,17 @@ void ProcessActorGeometry(uint32_t handle,uintptr_t model,const std::vector<Body
     auto& r=State();std::lock_guard nativeGuard(r.nativeGate);std::vector<PlanckToken> pending;DeferredEvents events;
     {
         std::lock_guard guard(r.lock);
-        for(auto& [id,res]:r.resources)if(res->kind==Kind::Geometry&&(res->active||res->nativeCommitted)&&
-            !res->dispatched&&res->result.stage==PLANCK_REQUEST_ACCEPTED&&res->geometry.body.actor.handle==handle)pending.push_back(id);
+        const auto actor = r.actors.find(handle);
+        if (actor == r.actors.end() || !actor->second.geometryPending) return;
+        bool outstanding = false;
+        for (const auto& [id, res] : r.resources) {
+            if (res->kind != Kind::Geometry || !(res->active || res->nativeCommitted) ||
+                res->result.stage != PLANCK_REQUEST_ACCEPTED || res->geometry.body.actor.handle != handle)
+                continue;
+            outstanding = true;
+            if (!res->dispatched) pending.push_back(id);
+        }
+        actor->second.geometryPending = outstanding;
     }
     for(auto id:pending){
         std::shared_ptr<Resource> res;BodySample copied{},applied{};PlanckStatus status=PLANCK_OK;
@@ -945,53 +962,110 @@ uint64_t MonotonicNowNs() {
     using namespace std::chrono;
     return static_cast<uint64_t>(duration_cast<nanoseconds>(steady_clock::now().time_since_epoch()).count());
 }
-void PublishActor(uint32_t handle,uintptr_t model,bool ragdolled,uint64_t frame,uint64_t tick,double time,const std::vector<BodySample>& bodies,DeferredEvents* deferred,uint64_t observedAtNs) {
-    if(!handle)return;
-    if(!model||bodies.empty()||bodies.size()>MaxBodies){InvalidateActor(handle,deferred);return;}
-    auto& r=State();std::lock_guard nativeGuard(r.nativeGate);std::vector<uint64_t> invalidated,cancelled,driveInvalidated;PlanckActorRef old{},current{};bool changed=false;
+namespace {
+bool SameBodies(const ActorState& actor, uintptr_t model, const std::vector<BodySample>& live) {
+    if (actor.model != model || actor.bodies.size() != live.size()) return false;
+    for (size_t i = 0; i < live.size(); ++i) {
+        const auto& previous = actor.bodies[i];
+        if (previous.identity != live[i].identity || previous.lineage != live[i].lineage ||
+            previous.world != live[i].world) return false;
+    }
+    return true;
+}
+
+bool RefreshBodies(ActorState& actor, const std::vector<BodySample>& live) {
+    // Prepare all growth before replacing any observable state. ShapeChildSample
+    // owns no pointers. The common path reuses both body and child storage.
+    for (size_t i = 0; i < live.size(); ++i)
+        actor.bodies[i].children.reserve(live[i].children.size());
+
+    bool changed = false;
+    for (size_t i = 0; i < live.size(); ++i) {
+        auto& previous = actor.bodies[i];
+        const auto& incoming = live[i];
+        const auto ref = previous.state.body;
+        const auto revision = previous.state.geometryRevision;
+        // A successful direct capsule edit already advanced the revision. Its
+        // new shape address is unknown until the first subsequent capture.
+        const bool edited = (previous.rootShape && previous.rootShape != incoming.rootShape) ||
+                             !SameShapeData(previous, incoming);
+        if (edited) {
+            previous.listIdentity = incoming.listIdentity;
+            previous.children = incoming.children;
+            changed = true;
+        }
+        previous.rootShape = incoming.rootShape;
+        previous.state = incoming.state;
+        previous.state.body = ref;
+        previous.state.geometryRevision = revision + (edited ? 1 : 0);
+    }
+    return changed;
+}
+} // namespace
+
+void PublishActor(uint32_t handle, uintptr_t model, bool ragdolled, uint64_t frame, uint64_t tick,
+                  double time, const std::vector<BodySample>& bodies, DeferredEvents* deferred,
+                  uint64_t observedAtNs) {
+    if (!handle) return;
+    if (!model || bodies.empty() || bodies.size() > MaxBodies) {
+        InvalidateActor(handle, deferred);
+        return;
+    }
+    auto& r = State();
+    std::lock_guard nativeGuard(r.nativeGate);
+    std::vector<uint64_t> invalidated, cancelled, driveInvalidated;
+    PlanckActorRef old{}, current{};
+    bool changed = false;
     {
         std::lock_guard guard(r.lock);
-        if(r.clients.empty()||r.suspended||r.exhausted)return;
-        if(!r.actors.contains(handle)&&r.actors.size()>=MaxActors)return;
-        auto it=r.actors.find(handle);
-        bool replaced=it==r.actors.end()||it->second.model!=model||it->second.bodies.size()!=bodies.size();
-        if(!replaced)for(size_t i=0;i<bodies.size();++i)if(it->second.bodies[i].identity!=bodies[i].identity||it->second.bodies[i].lineage!=bodies[i].lineage||it->second.bodies[i].world!=bodies[i].world){replaced=true;break;}
-        ActorState next;next.model=model;next.bodies=bodies;
-        const auto sample=++r.sample;
-        if(replaced) {
-            changed=true;
-            if(it!=r.actors.end()){old=it->second.state.actor;RetireActorLocked(r,old,invalidated,cancelled);RetireDrivePoliciesLocked(r,old,driveInvalidated);}
-            const auto generation=r.Next();if(!generation)return;
-            current={r.epoch,generation,handle,0};
-            for(size_t i=0;i<bodies.size();++i) {
-                auto generationBody=r.Next();if(!generationBody)return;
-                next.bodies[i].state.body={current,generationBody,static_cast<uint32_t>(i),0};
-                next.bodies[i].state.geometryRevision=1;
+        if (r.clients.empty() || r.suspended || r.exhausted) return;
+        auto it = r.actors.find(handle);
+        if (it == r.actors.end() && r.actors.size() >= MaxActors) return;
+        if (it == r.actors.end() || !SameBodies(it->second, model, bodies)) {
+            ActorState replacement;
+            replacement.model = model;
+            replacement.bodies = bodies;
+            const auto generation = r.Next();
+            if (!generation) return;
+            current = {r.epoch, generation, handle, 0};
+            for (size_t i = 0; i < bodies.size(); ++i) {
+                const auto bodyGeneration = r.Next();
+                if (!bodyGeneration) return;
+                auto& row = replacement.bodies[i].state;
+                row.body = {current, bodyGeneration, static_cast<uint32_t>(i), 0};
+                row.geometryRevision = 1;
             }
-        }else{
-            current=it->second.state.actor;changed=it->second.state.ragdolled!=static_cast<uint32_t>(ragdolled);
-            next.drive=it->second.drive;next.driveBodies=it->second.driveBodies;
-            for(size_t i=0;i<bodies.size();++i){
-                next.bodies[i].state.body=it->second.bodies[i].state.body;
-                auto& before=it->second.bodies[i].state;auto& after=next.bodies[i].state;
-                const bool geometryChanged=!SameChildren(it->second.bodies[i],next.bodies[i])||
-                    (it->second.bodies[i].rootShape && it->second.bodies[i].rootShape!=next.bodies[i].rootShape)||
-                    before.capsule!=after.capsule||before.capsuleRadius!=after.capsuleRadius||
-                    std::memcmp(&before.capsuleA,&after.capsuleA,sizeof(PlanckVec3))||std::memcmp(&before.capsuleB,&after.capsuleB,sizeof(PlanckVec3));
-                changed|=geometryChanged;
-                after.geometryRevision=before.geometryRevision+(geometryChanged?1:0);
+            if (it != r.actors.end()) {
+                old = it->second.state.actor;
+                RetireActorLocked(r, old, invalidated, cancelled);
+                RetireDrivePoliciesLocked(r, old, driveInvalidated);
             }
+            it = r.actors.insert_or_assign(handle, std::move(replacement)).first;
+            changed = true;
+        } else {
+            auto& actor = it->second;
+            current = actor.state.actor;
+            changed = RefreshBodies(actor, bodies);
+            changed |= actor.state.ragdolled != static_cast<uint32_t>(ragdolled);
         }
-        for(auto& b:next.bodies){b.state.size=sizeof(b.state);b.state.sample=sample;b.state.boneName[95]=0;}
-        next.state={sizeof(PlanckActorPhysics),static_cast<uint32_t>(bodies.size()),current,sample,frame,tick,time,PLANCK_PHASE_MAIN,static_cast<uint32_t>(ragdolled),observedAtNs};
-        r.actors[handle]=std::move(next);
+        auto& actor = it->second;
+        const auto sample = ++r.sample;
+        for (auto& row : actor.bodies) {
+            row.state.size = sizeof(row.state);
+            row.state.sample = sample;
+            row.state.boneName[95] = 0;
+        }
+        actor.state = {sizeof(PlanckActorPhysics), static_cast<uint32_t>(bodies.size()), current,
+                       sample, frame, tick, time, PLANCK_PHASE_MAIN, static_cast<uint32_t>(ragdolled),
+                       observedAtNs};
     }
     DeferredEvents events;
-    for(auto id:invalidated)events.push_back({PLANCK_ENDPOINT_INVALIDATED,id,old,PLANCK_PHASE_MAIN});
-    for(auto id:cancelled)events.push_back({PLANCK_REQUEST_RESULT,id,old,PLANCK_PHASE_MAIN});
-    for(auto id:driveInvalidated)events.push_back({PLANCK_DRIVE_POLICY_INVALIDATED,id,old,PLANCK_PHASE_MAIN});
-    if(changed)events.push_back({PLANCK_ACTOR_CHANGED,0,current,PLANCK_PHASE_MAIN});
-    if(deferred)deferred->insert(deferred->end(),events.begin(),events.end());else DispatchEvents(events);
+    for (auto id : invalidated) events.push_back({PLANCK_ENDPOINT_INVALIDATED, id, old, PLANCK_PHASE_MAIN});
+    for (auto id : cancelled) events.push_back({PLANCK_REQUEST_RESULT, id, old, PLANCK_PHASE_MAIN});
+    for (auto id : driveInvalidated) events.push_back({PLANCK_DRIVE_POLICY_INVALIDATED, id, old, PLANCK_PHASE_MAIN});
+    if (changed) events.push_back({PLANCK_ACTOR_CHANGED, 0, current, PLANCK_PHASE_MAIN});
+    if (deferred) deferred->insert(deferred->end(), events.begin(), events.end());
+    else DispatchEvents(events);
 }
 void DispatchEvents(const DeferredEvents& events){for(const auto& event:events)Emit(event.type,event.subject,event.actor,event.phase);}
 void InvalidateActor(uint32_t handle,DeferredEvents* deferred){
