@@ -108,21 +108,30 @@ def generate(out):
         "// @ADAPTER@": main[adapter_start:main.index("// This mainly exists", adapter_start)],
         "// @BODYHOOKS@": "\n".join(block(main, "    virtual void " + name + "(hkpEntity *entity) override").replace(" override", "") for name in ("entityRemovedCallback", "entityDeletedCallback")),
     })
-    scope_start = main.index("struct MeleeApplicationScope {")
+    flags = block(misc[misc.index("struct HitData\n"):], "enum class Flag : UInt32").replace("UInt32", "uint32_t") + ";"
     fixture("contacts_hit", {
-        "// @FLAGS@": block(misc[misc.index("struct HitData\n"):], "enum class Flag : UInt32").replace("UInt32", "uint32_t") + ";",
-        "// @SCOPE@": main[scope_start:main.index("bool HitActor(", scope_start)],
+        "// @FLAGS@": flags,
         "// @APPLICATION@": block(main, "void ScaleNumericDamage(") + "\n" + block(main, "void ApplyPopulatedMeleeFields("),
     })
     dispatch = (ROOT / "src/pluginapi.cpp").read_text(encoding="utf-8")
     legacy = (ROOT / "include/planckinterface001.h").read_text(encoding="utf-8")
     plugin = (ROOT / "include/pluginapi.h").read_text(encoding="utf-8")
     storage = block(plugin, "struct PlanckInterface001 :").split("private:", 1)[1].rsplit("}", 1)[0]
+    attack = block(main, "bool HitActor(")
+    handoff = attack[attack.index("    const auto record ="):attack.index("    Actor_RemoveMagicEffectsDueToAction")]
     fixture("dispatch", {
+        "/*@MELEE_TEST@*/": (TEST / "fixtures/melee.hpp.in").read_text(encoding="utf-8"),
+        "// @FLAGS@": flags,
+        "// @ATTACK@": handoff,
+        "// @POPULATE@": block(main, "void Character_HitTarget_HitData_Populate_Hook("),
+        "// @DISPATCH@": block(main, "void ScriptEventSourceHolder_DispatchHitEventFromHitData_DispatchHitEvent_Hook("),
         "/*@HIT_RECORD@*/": block(legacy, "struct PlanckHitData"),
+        "/*@HIT_EVENT@*/": block(legacy, "struct PlanckHitEvent"),
+        "/*@MAGIC@*/": next(line for line in legacy.splitlines() if "constexpr UInt32 hitEventMagicNumber" in line).replace("UInt32", "uint32_t"),
         "/*@HIT_STORAGE@*/": storage,
-        "/*@RECORD_HIT@*/": block(dispatch, "void PlanckInterface001::RecordHit("),
+        "/*@RECORD_HIT@*/": block(dispatch, "PlanckHitData PlanckInterface001::RecordHit("),
         "/*@LAST_HIT@*/": block(dispatch, "PlanckHitData PlanckInterface001::GetLastHitData("),
+        "/*@CURRENT_EVENT@*/": block(dispatch, "TESHitEvent *PlanckInterface001::GetCurrentHitEvent("),
         "/*@GET_API@*/": block(dispatch, "void *GetApi(unsigned int revisionNumber)"),
         "/*@HANDLER@*/": block(dispatch, "void PlanckPluginAPI::ModMessageHandler("),
     })
@@ -130,7 +139,7 @@ def generate(out):
     # These are wiring assertions, separate from executable contract tests.
     checks = {
         "publish hit before native attack": "g_interface001.RecordHit(" in block(main, "bool HitActor(").split("Actor_HitTarget(")[0],
-        "copied hit event": "extendedHitEvent.extendedHitData = g_interface001.GetLastHitData();" in main,
+        "copied hit event": "extendedHitEvent.extendedHitData = record ? *record : g_interface001.GetLastHitData();" in main,
         "pose reset": "ResetPoseLifetimes();" in block(main, "void ResetObjects()"),
         "world replacement reset": "ResetObjects();" in block(main, "if (world != g_physicsListener.m_world)"),
         "pose listener ownership": "hkpWorld_hasEntityListener" in block(main, "    bool ObservesPoseWorld(bhkWorld* world) {"),
@@ -142,8 +151,8 @@ def generate(out):
         "melee causal link": "isTwoHanding, isStab, contactId));" in main,
         "clutter causal link": "minMass, minSpeed, contactId);" in main,
         "hit causal link": "g_synergyPhysicsTick.load(), contactId);" in main,
-        "melee source target hand scope": "MeleeApplicationScope application(source,target,isOffhand,hit);" in main,
-        "populated melee handoff": "if (application) ApplyPopulatedMeleeFields(*application,*hitData);" in main,
+        "melee source target hand scope": "MeleeApplicationScope application(source, target, isOffhand, hit, record);" in handoff,
+        "populated melee handoff": "if (application->hit) ApplyPopulatedMeleeFields(*application->hit, *hitData);" in main,
     }
     for name, passed in checks.items():
         if not passed:
@@ -215,13 +224,19 @@ def main():
     broken_fields = out / "negative_fields.cpp"
     broken_fields.write_text(replace_once(fixtures["contacts_hit"].read_text(encoding="utf-8"), "fields.reflectedDamage*=factor;", "/* negative control: omitted reflected damage */"), encoding="utf-8")
     cpp("negative_fields", [broken_fields, runtime], expected=86)
+    broken_hit = out / "negative_hit.cpp"
+    broken_hit.write_text(replace_once(fixtures["dispatch"].read_text(encoding="utf-8"),
+        "const auto* record = MeleeApplicationScope::FindRecord(hitData);",
+        "const PlanckPluginAPI::PlanckHitData* record = nullptr;"), encoding="utf-8")
+    cpp("negative_hit", [broken_hit, runtime], expected=86)
     for p in files:
         key = str(p.relative_to(ROOT)).replace("\\", "/")
         if hashlib.sha256(p.read_bytes()).hexdigest() != pins[key]:
             raise RuntimeError("Source changed during test run: " + key)
     manifest = {"passed": True, "sourcePins": pins, "commands": commands,
         "staticWiringChecks": checks, "generatedFixtures": {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in fixtures.values()},
-        "negativeControls": {"latestSubstitution": "detected", "missingSeventhDamageField": "detected"},
+        "negativeControls": {"latestSubstitution": "detected", "missingSeventhDamageField": "detected",
+            "nestedHitSubstitution": "detected"},
         "nativePluginBuilt": False, "gameStarts": 0}
     (out / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
     print("Evidence: " + str(out / "manifest.json"))

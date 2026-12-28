@@ -1,0 +1,105 @@
+// Included in the 001 dispatch fixture. Only the Skyrim callbacks are simulated.
+// The attack handoff, population hook, event hook and both scope types are real.
+using PlanckPluginAPI::MeleeApplicationScope;
+using PlanckPluginAPI::PlanckHitEvent;
+class Actor { public: int animGraphHolder{}; };
+struct InventoryEntryData {};
+struct HitData {
+    // @FLAGS@
+    uint32_t flags{};
+};
+template<class T> struct EventDispatcher {
+    std::function<void(T*)> receive;
+    void SendEvent(T* event) { receive(event); }
+};
+struct { uint32_t lastPhysicsDamageFormId=123; } g_physicsListener;
+Actor *player=nullptr, **g_thePlayer=&player;
+bool IsPhysicallyBlocked(Actor*) { return false; }
+bool Actor_IsBlocking(Actor*) { return false; }
+void IAnimationGraphManagerHolder_SetAnimationVariableBool(int*, BSFixedString, bool) {}
+void Character_HitTarget_HitData_populate_Original(HitData*, Actor*, Actor*, InventoryEntryData*, bool) {}
+unsigned appliedFields=0;
+void ApplyPopulatedMeleeFields(const PlanckHitSnapshot& snapshot, HitData&) {
+    assert(snapshot.hitId==17);
+    ++appliedFields;
+}
+void Actor_HitTarget(Actor*,Actor*,void*,bool);
+bool simulateAttack(Actor* source, Actor* target, NiAVObject* hitNode, const NiPoint3& hitPosition,
+                    const NiPoint3& hitVelocity, bool isLeft, bool isOffhand, const PlanckHitSnapshot* hit) {
+    // @ATTACK@
+    return isFatal;
+}
+// @POPULATE@
+// @DISPATCH@
+
+constexpr unsigned marked=1u<<30;
+Actor attacker, target, other;
+void send(HitData& data, std::function<void(TESHitEvent*)> receive) {
+    EventDispatcher<TESHitEvent> dispatcher{std::move(receive)};
+    TESHitEvent event{};
+    ScriptEventSourceHolder_DispatchHitEventFromHitData_DispatchHitEvent_Hook(&dispatcher,&event,&data);
+}
+
+void Actor_HitTarget(Actor* source,Actor* victim,void*,bool offhand) {
+    auto populate=Character_HitTarget_HitData_Populate_Hook;
+    HitData fields{};
+    if (victim==&other) {
+        // A legacy attack can have a real event without a synergy snapshot.
+        populate(&fields,source,victim,nullptr,offhand);
+        assert((fields.flags&marked) && appliedFields==1);
+        send(fields,[](TESHitEvent* ev){
+            assert(g_interface001.GetCurrentHitEvent()==ev);
+            const auto& hit=static_cast<PlanckHitEvent*>(ev)->extendedHitData;
+            assert(hit.position.x==222 && !hit.node && !hit.isLeft);
+        });
+        return;
+    }
+    HitData stray{};
+    populate(&stray,source,&other,nullptr,offhand);
+    populate(&stray,&other,victim,nullptr,offhand);
+    populate(&stray,source,victim,nullptr,!offhand);
+    assert(!stray.flags && !appliedFields);
+    fields.flags=static_cast<uint32_t>(HitData::Flag::kFatal);
+    populate(&fields,source,victim,nullptr,offhand);
+    populate(&stray,source,victim,nullptr,offhand);
+    assert(!stray.flags && (fields.flags&marked) && appliedFields==1);
+    assert(!simulateAttack(source,&other,nullptr,{222},{},false,offhand,nullptr));
+    assert(!g_interface001.GetCurrentHitEvent());
+    send(fields,[&](TESHitEvent* ev){
+        const auto* parent=static_cast<PlanckHitEvent*>(ev);
+        assert(g_interface001.GetCurrentHitEvent()==ev && parent->hitData==&fields);
+        assert((parent->flags&0xFFFFFF00)==PlanckPluginAPI::hitEventMagicNumber);
+        assert(parent->extendedHitData.position.x==111 && parent->extendedHitData.isLeft);
+        assert(g_interface001.GetLastHitData().position.x==222);
+        std::thread unrelated([&]{
+            assert(!g_interface001.GetCurrentHitEvent());
+            assert(!MeleeApplicationScope::FindRecord(&fields));
+        });
+        unrelated.join();
+        send(stray,[](TESHitEvent*){ assert(!g_interface001.GetCurrentHitEvent()); });
+        assert(g_interface001.GetCurrentHitEvent()==ev);
+        assert(!simulateAttack(source,&other,nullptr,{222},{},false,offhand,nullptr));
+        assert(g_interface001.GetCurrentHitEvent()==ev);
+    });
+}
+
+void nestedHits() {
+    PlanckHitSnapshot snapshot{};
+    snapshot.hitId=17;
+    NiAVObject node{"Arm"};
+    assert(simulateAttack(&attacker,&target,&node,{111},{},true,false,&snapshot));
+    HitData stray{};
+    assert(!MeleeApplicationScope::Take(&attacker,&target,false,&stray));
+    assert(!g_interface001.GetCurrentHitEvent() && appliedFields==1);
+    // Preserve the legacy fallback when the engine delivers a copied record later.
+    HitData delayed{marked};
+    send(delayed,[](TESHitEvent* ev){
+        assert(g_interface001.GetCurrentHitEvent()==ev);
+        assert(static_cast<PlanckHitEvent*>(ev)->extendedHitData.position.x==222);
+    });
+    assert(!g_interface001.GetCurrentHitEvent());
+    HitData clutter{1u<<29};
+    send(clutter,[](TESHitEvent* ev){
+        assert(!g_interface001.GetCurrentHitEvent() && ev->sourceFormID==123);
+    });
+}

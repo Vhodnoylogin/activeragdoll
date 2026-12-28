@@ -9,6 +9,17 @@ original empty value before the first hit. Only call game methods in their
 documented game phases. Loading the DLL alone exercises neither hit handling
 nor SKSE initialization.
 
+The 001 getter reports the most recently published hit. A nested attack can
+change that value during dispatch. To inspect the current synchronous hit,
+read the event's own `extendedHitData`. The first population matching the
+attacker, target and logical hand owns the supplemental record and the
+fatal impulse decision. Nested attacks have independent records, even with
+no synergy clients. `GetCurrentHitEvent()` is valid on the dispatching
+thread only. An ordinary nested event hides its parent until it returns.
+Do not retain the event pointer. Delayed or copied engine data outside
+the matching scope still uses the legacy latest-hit fallback. For durable
+correlation use the revision-2 snapshot ID and epoch.
+
 The source implements the plain-C table in [planck_synergy.h](../include/planck_synergy.h).
 At PostPostLoad or later, use the registered SKSE name `PLANCK` and the original message.
 With the SKSE VR messaging interface and the caller's plugin handle in scope, discover the table as follows.

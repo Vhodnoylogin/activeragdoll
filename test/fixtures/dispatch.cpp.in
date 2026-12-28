@@ -1,11 +1,13 @@
 // Current pluginapi.cpp dispatch on trivial table-provider/legacy seams.
 #include "synergy_runtime.h"
 #include "planck_actor_pose.h"
+#include "hit_scopes.h"
 #include <cassert>
 #include "support/check.h"
 #include <cstdio>
 #include <cstring>
 #include <atomic>
+#include <functional>
 #include <barrier>
 #include <mutex>
 #include <optional>
@@ -22,16 +24,21 @@ struct BSFixedString {
 struct NiPoint3 { float x{},y{},z{}; };
 struct NiAVObject { BSFixedString m_name; };
 template<class T> using NiPointer = T*;
+struct TESHitEvent { void *target,*caster; unsigned sourceFormID,projectileFormID,flags; };
 namespace PlanckPluginAPI {
 /*@HIT_RECORD@*/;
+/*@HIT_EVENT@*/;
+/*@MAGIC@*/
 struct PlanckInterface001 {
-    void RecordHit(NiAVObject*, const NiPoint3&, const NiPoint3&, bool);
+    PlanckHitData RecordHit(NiAVObject*, const NiPoint3&, const NiPoint3&, bool);
     PlanckHitData GetLastHitData();
+    TESHitEvent* GetCurrentHitEvent();
 private:
 /*@HIT_STORAGE@*/
 };
 /*@RECORD_HIT@*/
 /*@LAST_HIT@*/
+/*@CURRENT_EVENT@*/
 }
 PlanckPluginAPI::PlanckInterface001 g_interface001;
 
@@ -53,7 +60,8 @@ static void hitHistory() {
             const auto x=static_cast<float>(i);
             const bool odd=(i%2)!=0;
             phase.arrive_and_wait();
-            g_interface001.RecordHit(odd?&node:nullptr,{x,2*x,3*x},{-x,-2*x,-3*x},odd);
+            const auto record=g_interface001.RecordHit(odd?&node:nullptr,{x,2*x,3*x},{-x,-2*x,-3*x},odd);
+            assert(record.position.x==x && record.isLeft==odd && record.node==(odd?&node:nullptr));
         }
     });
     for(unsigned i=1; i<=4096; ++i) {
@@ -67,7 +75,9 @@ static void hitHistory() {
     }
     publish.join();
     assert(g_interface001.GetLastHitData().position.x==4096);
+    g_interface001.RecordHit(nullptr,{},{},false);
 }
+/*@MELEE_TEST@*/
 PlanckActorPoseAPI pose{sizeof(pose),2,nullptr};
 PlanckActorPoseAPI* GetActorPoseAPI(){return &pose;}
 #define _MESSAGE(...) ((void)0)
@@ -115,5 +125,6 @@ int main(){
     assert(GetApi(6)==GetContactsAPI() && GetContactsAPI()->version==1 && GetContactsAPI()->size>=sizeof(PlanckContactsAPI));
     assert(GetApi(7)==GetHitApplicationAPI() && GetHitApplicationAPI()->version==1);
     hitHistory();
+    nestedHits();
     puts("PASS current API dispatch, stable legacy/pose routing, proposal table versions and contact tail size");
 }

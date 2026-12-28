@@ -7,14 +7,12 @@
 #include <cmath>
 #include <cstddef>
 using namespace PlanckSynergy;
-struct Actor{};
 struct HitData {
     // @FLAGS@
     uint32_t flags{};
     float totalDamage=20,healthDamage=20,physicalDamage=10,targetedLimbDamage=2,
         resistedPhysicalDamage=4,resistedTypedDamage=6,reflectedDamage=2,stagger=7;
 };
-// @SCOPE@
 // @APPLICATION@
 
 struct Vote { float factor; uint32_t answer=1; unsigned calls=0; };
@@ -97,14 +95,6 @@ int main(){
     assert(api->ReleaseLease(c,lateWatch)==PLANCK_OK);
     assert(contacts->CopyContact(c,lateWatch,origin.epoch,origin.id,&exact)==PLANCK_INVALID);unchangedOutput();
 
-    Actor attacker,target,foreign;
-    {
-        MeleeApplicationScope outer(&attacker,&target,false,&test);
-        assert(!MeleeApplicationScope::Take(&attacker,&foreign,false) && !MeleeApplicationScope::Take(&attacker,&target,true));
-        MeleeApplicationScope inner(&attacker,&target,false,nullptr);
-        assert(!MeleeApplicationScope::Take(&attacker,&target,false));
-    }
-    assert(!MeleeApplicationScope::Take(&attacker,&target,false));
     Vote low{.1f},high{.8f};PlanckToken lower,higher;
     assert(hits->RegisterMeleeRule(other,"alpha",Rule,&low,&lower)==0);
     assert(hits->RegisterMeleeRule(c,"priority",Rule,&high,&higher)==0);

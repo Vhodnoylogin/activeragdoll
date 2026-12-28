@@ -52,6 +52,7 @@
 #include "blender.h"
 #include "menu_checker.h"
 #include "pluginapi.h"
+#include "hit_scopes.h"
 #include "papyrusapi.h"
 #include "draw.h"
 #include "synergy_runtime.h"
@@ -1515,26 +1516,7 @@ SwingHandler g_rightSwingHandler{ false };
 SwingHandler g_leftSwingHandler{ true };
 
 
-bool g_isInPlanckHit = false;
-bool g_isCurrentHitFatal = false;
-
-struct MeleeApplicationScope {
-    Actor *source, *target;
-    bool offhand;
-    const PlanckHitSnapshot* hit;
-    MeleeApplicationScope* previous;
-    static thread_local MeleeApplicationScope* current;
-    MeleeApplicationScope(Actor* s, Actor* t, bool hand, const PlanckHitSnapshot* info)
-        : source(s),target(t),offhand(hand),hit(info),previous(current) { current=this; }
-    ~MeleeApplicationScope() { current=previous; }
-    static const PlanckHitSnapshot* Take(Actor* s, Actor* t, bool hand) {
-        if (!current || current->source!=s || current->target!=t || current->offhand!=hand) return nullptr;
-        const auto* result=current->hit;
-        current->hit=nullptr;
-        return result;
-    }
-};
-thread_local MeleeApplicationScope* MeleeApplicationScope::current=nullptr;
+using PlanckPluginAPI::MeleeApplicationScope;
 
 bool HitActor(Actor *source, Actor *target, NiAVObject *hitNode, const NiPoint3 &hitPosition, const NiPoint3 &hitVelocity, bool isLeft, bool isOffhand, bool isPowerAttack, bool isBash, const PlanckHitSnapshot* hit)
 {
@@ -1570,19 +1552,14 @@ bool HitActor(Actor *source, Actor *target, NiAVObject *hitNode, const NiPoint3 
     }
 #endif // _DEBUG
 
-    // Set last hit data to be read from at the time that the hit event is fired
-    g_interface001.RecordHit(hitNode, hitPosition, hitVelocity, isLeft);
-
-    g_isCurrentHitFatal = false;
-
-    g_isInPlanckHit = true;
+    // The last hit can change during a nested attack. Retain this attack's own copy.
+    const auto record = g_interface001.RecordHit(hitNode, hitPosition, hitVelocity, isLeft);
+    bool isFatal;
     {
-        MeleeApplicationScope application(source,target,isOffhand,hit);
+        MeleeApplicationScope application(source, target, isOffhand, hit, record);
         Actor_HitTarget(source, target, nullptr, isOffhand); // Populates HitData using attackState/attackData.
+        isFatal = application.fatal;
     }
-    g_isInPlanckHit = false;
-
-    bool isFatal = g_isCurrentHitFatal;
 
     Actor_RemoveMagicEffectsDueToAction(source, -1); // removes invis/ethereal due to attacking
 
@@ -6569,7 +6546,7 @@ void ApplyPopulatedMeleeFields(const PlanckHitSnapshot& hit, HitData& fields) {
 void Character_HitTarget_HitData_Populate_Hook(HitData *hitData, Actor *srcRefr, Actor *targetRefr, InventoryEntryData *weapon, bool isOffhand)
 {
     // Claim before the original call: a nested population can never take its parent's hit.
-    const auto* application=MeleeApplicationScope::Take(srcRefr,targetRefr,isOffhand);
+    auto* application = MeleeApplicationScope::Take(srcRefr, targetRefr, isOffhand, hitData);
     if (targetRefr == *g_thePlayer) {
         // TODO: This works, but the game still does the cone check so I think it's possible it doesn't work if we aren't looking at the enemy?
 
@@ -6591,12 +6568,12 @@ void Character_HitTarget_HitData_Populate_Hook(HitData *hitData, Actor *srcRefr,
         Character_HitTarget_HitData_populate_Original(hitData, srcRefr, targetRefr, weapon, isOffhand);
     }
 
-    if (application) ApplyPopulatedMeleeFields(*application,*hitData);
-    if (g_isInPlanckHit) {
-        // Set an unused bit to signify this hit will have additional info from planck
-        hitData->flags |= (1 << 30);
-
-        g_isCurrentHitFatal = hitData->flags & 0x20;
+    if (application) {
+        if (application->hit) ApplyPopulatedMeleeFields(*application->hit, *hitData);
+        // Legacy events and fatal impulse selection use the same matching hit,
+        // even when the optional synergy service has no observer.
+        hitData->flags |= (1u << 30);
+        application->fatal = (hitData->flags & static_cast<uint32_t>(HitData::Flag::kFatal)) != 0;
     }
 }
 
@@ -6609,13 +6586,14 @@ void ScriptEventSourceHolder_DispatchHitEventFromHitData_DispatchHitEvent_Hook(E
 
         PlanckPluginAPI::PlanckHitEvent extendedHitEvent{ hitEvent->target, hitEvent->caster, hitEvent->sourceFormID, hitEvent->projectileFormID, hitEvent->flags };
         extendedHitEvent.hitData = hitData;
-        extendedHitEvent.extendedHitData = g_interface001.GetLastHitData();
+        // Preserve the original 001 fallback for delayed or copied HitData.
+        const auto* record = MeleeApplicationScope::FindRecord(hitData);
+        extendedHitEvent.extendedHitData = record ? *record : g_interface001.GetLastHitData();
         extendedHitEvent.flags &= ~(0xFFFFFF00); // zero out top 3 bytes
         extendedHitEvent.flags |= PlanckPluginAPI::hitEventMagicNumber; // hopefully this never occurs randomly...
 
-        g_interface001.currentHitEvent = &extendedHitEvent;
+        PlanckPluginAPI::HitEventScope scope(&extendedHitEvent);
         dispatcher->SendEvent(&extendedHitEvent);
-        g_interface001.currentHitEvent = nullptr;
     }
     else {
         if (hitData->flags >> 29 & 1) {
@@ -6623,6 +6601,7 @@ void ScriptEventSourceHolder_DispatchHitEventFromHitData_DispatchHitEvent_Hook(E
             hitEvent->sourceFormID = g_physicsListener.lastPhysicsDamageFormId;
         }
 
+        PlanckPluginAPI::HitEventScope scope(nullptr);
         dispatcher->SendEvent(hitEvent);
     }
 }

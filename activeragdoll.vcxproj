@@ -186,6 +186,7 @@
     <ClInclude Include="include\menu_checker.h" />
     <ClInclude Include="include\papyrusapi.h" />
     <ClInclude Include="include\planckinterface001.h" />
+    <ClInclude Include="include\hit_scopes.h" />
     <ClInclude Include="include\pluginapi.h" />
     <ClInclude Include="include\RE\havok.h" />
     <ClInclude Include="include\RE\havok_behavior.h" />

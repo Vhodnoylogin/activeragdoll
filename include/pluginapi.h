@@ -44,8 +44,7 @@ namespace PlanckPluginAPI {
 
         bool IsRagdollCollisionIgnored(TESObjectREFR *actor);
 
-        void RecordHit(NiAVObject *node, const NiPoint3 &position, const NiPoint3 &velocity, bool isLeft);
-        TESHitEvent *currentHitEvent = nullptr;
+        PlanckHitData RecordHit(NiAVObject *node, const NiPoint3 &position, const NiPoint3 &velocity, bool isLeft);
 
         std::mutex ignoredActorsLock;
         std::unordered_set<Actor *> ignoredActors;

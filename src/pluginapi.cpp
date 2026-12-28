@@ -3,6 +3,7 @@
 
 #include "config.h"
 #include "pluginapi.h"
+#include "hit_scopes.h"
 #include "version.h"
 #include "synergy_runtime.h"
 #include "planck_actor_pose.h"
@@ -119,7 +120,7 @@ bool PlanckInterface001::IsRagdollCollisionIgnored(TESObjectREFR *actor) {
     return ragdollCollisionIgnoredActors.find(actor) != ragdollCollisionIgnoredActors.end();
 }
 
-void PlanckInterface001::RecordHit(NiAVObject *node, const NiPoint3 &position, const NiPoint3 &velocity, bool isLeft)
+PlanckHitData PlanckInterface001::RecordHit(NiAVObject *node, const NiPoint3 &position, const NiPoint3 &velocity, bool isLeft)
 {
     PlanckHitData next{};
     if (node) {
@@ -134,6 +135,7 @@ void PlanckInterface001::RecordHit(NiAVObject *node, const NiPoint3 &position, c
     std::scoped_lock lock(hitLock);
     if (lastHit) std::swap(*lastHit, next);
     else lastHit.emplace(next);
+    return *lastHit;
 }
 
 PlanckHitData PlanckInterface001::GetLastHitData()
@@ -146,5 +148,5 @@ PlanckHitData PlanckInterface001::GetLastHitData()
 }
 
 TESHitEvent *PlanckInterface001::GetCurrentHitEvent() {
-    return currentHitEvent;
+    return HitEventScope::Current();
 }
