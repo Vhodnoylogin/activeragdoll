@@ -110,17 +110,21 @@ PlanckStatus ClientStatus(Registry& r,PlanckToken client,bool closing=false) {
     auto it=r.clients.find(client);
     return it==r.clients.end()?PLANCK_INVALID:(!closing&&it->second.closing?PLANCK_BUSY:PLANCK_OK);
 }
-BodySample* FindBody(Registry& r,PlanckBodyRef ref) {
-    if(r.suspended)return nullptr;
-    auto it=r.actors.find(ref.actor.handle);
-    if (it==r.actors.end()||!Same(it->second.state.actor,ref.actor)||ref.index>=it->second.bodies.size()) return nullptr;
-    auto& body=it->second.bodies[ref.index];
-    return Same(body.state.body,ref)?&body:nullptr;
+ActorState* FindActor(Registry& r, PlanckActorRef ref) {
+    if (r.suspended) return nullptr;
+    const auto it = r.actors.find(ref.handle);
+    return it != r.actors.end() && Same(it->second.state.actor, ref) ? &it->second : nullptr;
+}
+BodySample* FindBody(ActorState* actor, PlanckBodyRef ref) {
+    if (!actor || ref.index >= actor->bodies.size()) return nullptr;
+    auto& body = actor->bodies[ref.index];
+    return Same(body.state.body, ref) ? &body : nullptr;
+}
+BodySample* FindBody(Registry& r, PlanckBodyRef ref) {
+    return FindBody(FindActor(r, ref.actor), ref);
 }
 bool CurrentActor(Registry& r,PlanckActorRef actor) {
-    if(r.suspended)return false;
-    auto it=r.actors.find(actor.handle);
-    return it!=r.actors.end()&&Same(actor,it->second.state.actor);
+    return FindActor(r, actor) != nullptr;
 }
 std::shared_ptr<Resource> Owned(Registry& r,PlanckToken owner,PlanckToken id) {
     auto it=r.resources.find(id);
@@ -223,18 +227,36 @@ PlanckStatus Unsubscribe(PlanckToken owner,PlanckToken id) {
     res->active=false;if(res->inFlight)return PLANCK_BUSY;
     r.resources.erase(id);return PLANCK_OK;
 }
+constexpr size_t ActorPrefixSize = offsetof(PlanckActorPhysics, observedAtNs);
+
+void CopyActorRecord(const PlanckActorPhysics& source, PlanckActorPhysics* output) {
+    const auto bytes = output->size >= sizeof(*output) ? sizeof(*output) : ActorPrefixSize;
+    std::memcpy(output, &source, bytes);
+    output->size = static_cast<uint32_t>(bytes);
+}
+
+PlanckStatus CopyBodyPhysics(PlanckToken owner, PlanckBodyRef ref, PlanckActorPhysics* actor, PlanckBodyPhysics* body) {
+    if (!Valid(ref) || !actor || actor->size < ActorPrefixSize || !Sized(body)) return PLANCK_INVALID;
+    auto& registry = State();
+    std::lock_guard lock(registry.lock);
+    if (auto status = ClientStatus(registry, owner); status != PLANCK_OK) return status;
+    const auto publication = FindActor(registry, ref.actor);
+    const auto selected = FindBody(publication, ref);
+    if (!selected) return PLANCK_STALE;
+    CopyActorRecord(publication->state, actor);
+    *body = selected->state;
+    return PLANCK_OK;
+}
+
 PlanckStatus CopyActorPhysics(PlanckToken owner,uint32_t actor,PlanckActorPhysics* output,PlanckBodyPhysics* bodies,uint32_t capacity,uint32_t* required) {
-    constexpr size_t originalSize = offsetof(PlanckActorPhysics, observedAtNs);
-    if (!output || output->size < originalSize || !required || (capacity && !bodies)) return PLANCK_INVALID;
+    if (!output || output->size < ActorPrefixSize || !required || (capacity && !bodies)) return PLANCK_INVALID;
     auto& r=State();std::lock_guard guard(r.lock);auto status=ClientStatus(r,owner);if(status)return status;
     if(r.suspended)return PLANCK_STALE;
     auto it=r.actors.find(actor);if(it==r.actors.end())return PLANCK_NOT_FOUND;
     *required=static_cast<uint32_t>(it->second.bodies.size());
     if(capacity<*required)return PLANCK_BUFFER;
     for(uint32_t i=0;i<*required;++i)if(!Sized(&bodies[i]))return PLANCK_INVALID;
-    const auto bytes = output->size >= sizeof(*output) ? sizeof(*output) : originalSize;
-    std::memcpy(output, &it->second.state, bytes);
-    output->size = static_cast<uint32_t>(bytes);
+    CopyActorRecord(it->second.state, output);
     for(uint32_t i=0;i<*required;++i)bodies[i]=it->second.bodies[i].state;
     return PLANCK_OK;
 }
@@ -245,11 +267,10 @@ PlanckStatus CopyActorSampleTime(PlanckToken owner, PlanckActorRef actor, uint64
     auto& registry = State();
     std::lock_guard lock(registry.lock);
     if (auto status = ClientStatus(registry, owner); status != PLANCK_OK) return status;
-    const auto it = registry.actors.find(actor.handle);
-    if (registry.suspended || it == registry.actors.end() || !Same(it->second.state.actor, actor) ||
-        it->second.state.sample != sample) return PLANCK_STALE;
-    if (!it->second.state.observedAtNs) return PLANCK_NOT_FOUND;
-    *observedAtNs = it->second.state.observedAtNs;
+    const auto publication = FindActor(registry, actor);
+    if (!publication || publication->state.sample != sample) return PLANCK_STALE;
+    if (!publication->state.observedAtNs) return PLANCK_NOT_FOUND;
+    *observedAtNs = publication->state.observedAtNs;
     return PLANCK_OK;
 }
 PlanckStatus AcquireEndpoint(PlanckToken owner,const PlanckEndpointQuery* query,PlanckEndpoint* output) {
@@ -541,11 +562,14 @@ template<auto Fn> struct Boundary;
 template<class R,class... A,R(*Fn)(A...)> struct Boundary<Fn> {
     static R PLANCK_CALL Call(A... args) noexcept {try{return Fn(args...);}catch(...){return PLANCK_LIMIT;}}
 };
-PlanckSynergyAPI api={sizeof(PlanckSynergyAPI),2,15 | PLANCK_CAP_SAMPLE_TIME,
+PlanckSynergyAPI api={sizeof(PlanckSynergyAPI),2,
+    PLANCK_CAP_ACTORS | PLANCK_CAP_ENDPOINTS | PLANCK_CAP_HIT_POLICY | PLANCK_CAP_ACTOR_POLICY |
+        PLANCK_CAP_SAMPLE_TIME | PLANCK_CAP_COPY_BODY_PHYSICS,
     Boundary<RegisterClient>::Call,Boundary<ReleaseClient>::Call,Boundary<Subscribe>::Call,Boundary<Unsubscribe>::Call,
     Boundary<CopyActorPhysics>::Call,Boundary<AcquireEndpoint>::Call,Boundary<ValidateEndpoint>::Call,
     Boundary<ReleaseLease>::Call,Boundary<RequestPolicy>::Call,Boundary<RegisterHitPolicy>::Call,Boundary<CopyHit>::Call,
-    Boundary<RequestGeometry>::Call,Boundary<GetResult>::Call,Boundary<CancelRequest>::Call,Boundary<CopyActorSampleTime>::Call};
+    Boundary<RequestGeometry>::Call,Boundary<GetResult>::Call,Boundary<CancelRequest>::Call,
+    Boundary<CopyActorSampleTime>::Call,Boundary<CopyBodyPhysics>::Call};
 const PlanckPhysicalInteropAPI physicalAPI={sizeof(PlanckPhysicalInteropAPI),1,Boundary<WithEndpoint>::Call};
 const PlanckDriveAPI driveAPI={sizeof(PlanckDriveAPI),1,Boundary<RequestDrivePolicy>::Call,
     Boundary<CopyDrive>::Call,Boundary<CopyDrivePolicy>::Call};

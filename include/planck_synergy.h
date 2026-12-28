@@ -7,6 +7,7 @@
  * Callback functions must not throw, block, write engine objects or call inventory.
  * See docs/synergy-api.md for phase, ownership and capability limits. */
 #include <stdint.h>
+#include <stddef.h>
 #pragma pack(push,8)
 #if defined(_MSC_VER)
 #define PLANCK_CALL __cdecl
@@ -28,6 +29,9 @@ enum { PLANCK_ACTOR_CHANGED=1, PLANCK_ENDPOINT_INVALIDATED=2, PLANCK_HIT_CANDIDA
     PLANCK_EVENT_GAP=256 }; /* Deferred observations overflowed; query live state again. */
 enum { PLANCK_CAP_ACTORS=1, PLANCK_CAP_ENDPOINTS=2, PLANCK_CAP_HIT_POLICY=4,
     PLANCK_CAP_ACTOR_POLICY=8, PLANCK_CAP_CAPSULE_GEOMETRY=16, PLANCK_CAP_SAMPLE_TIME=32 };
+/* Also usable as a compile-time feature check with older revision-2 headers.
+ * Always check the provider at runtime with PlanckSupportsCopyBodyPhysics. */
+#define PLANCK_CAP_COPY_BODY_PHYSICS UINT64_C(64)
 enum { PLANCK_HIT_MELEE=1, PLANCK_HIT_CLUTTER=2 };
 enum { PLANCK_HIT_PENDING=0, PLANCK_HIT_ALLOWED=1, PLANCK_HIT_DENIED=2,
     PLANCK_HIT_CANCELLED=3 };
@@ -122,7 +126,17 @@ typedef struct PlanckSynergyAPI {
      * size and PLANCK_CAP_SAMPLE_TIME before calling.
      * QPC-based monotonic nanoseconds at body capture, for this exact sample. */
     PlanckStatus (PLANCK_CALL *CopyActorSampleTime)(PlanckToken,PlanckActorRef,uint64_t sample,uint64_t* observedAtNs);
+    /* Optional tail. Retain the full body reference returned by CopyActorPhysics.
+     * Both outputs come from one publication, with the same source sample.
+     * Set both sizes before calling. A stale identity never selects a replacement.
+     * A non-OK result leaves both outputs untouched. */
+    PlanckStatus (PLANCK_CALL *CopyBodyPhysics)(PlanckToken,PlanckBodyRef,PlanckActorPhysics*,PlanckBodyPhysics*);
 } PlanckSynergyAPI;
+
+static inline int PlanckSupportsCopyBodyPhysics(const PlanckSynergyAPI* api) {
+    return api && api->size >= offsetof(PlanckSynergyAPI, CopyBodyPhysics) + sizeof(api->CopyBodyPhysics) &&
+        api->version == 2 && (api->capabilities & PLANCK_CAP_COPY_BODY_PHYSICS) && api->CopyBodyPhysics;
+}
 #ifdef __cplusplus
 }
 #endif

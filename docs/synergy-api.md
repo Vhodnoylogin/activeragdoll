@@ -12,6 +12,34 @@ All public entry points contain C++ implementation exceptions. Callbacks must no
 
 ## Samples, generations and phases
 
+For discovery use `CopyActorPhysics`. For a recurring read of one chosen body,
+save its entire `PlanckBodyRef`. The optional `CopyBodyPhysics` tail reads the
+actor header and just that body under one registry lock. The actor's
+`bodyCount` remains the size of the full publication. No engine object, new
+lease or timestamp lookup is needed for a current 80-byte actor record.
+The 72-byte record and the 128- and 136-byte table prefixes retain their layouts.
+
+```c
+/* api and client were obtained from PLANCK, selected came from discovery. */
+PlanckActorPhysics actor = {0};
+PlanckBodyPhysics body = {0};
+actor.size = sizeof(actor);
+body.size = sizeof(body);
+if (PlanckSupportsCopyBodyPhysics(api)) {
+    PlanckStatus status = api->CopyBodyPhysics(client, selected, &actor, &body);
+    /* Use the outputs only on PLANCK_OK. PLANCK_STALE retires this binding. */
+} else {
+    /* Use CopyActorPhysics and compare every generation before accepting a body. */
+}
+```
+
+For a build supporting older headers, guard the optional call with
+`#ifdef PLANCK_CAP_COPY_BODY_PHYSICS`. At runtime the helper checks the
+table size, revision, capability and function pointer. A failed read leaves
+both outputs unchanged. Never retry a stale read by handle and index alone.
+The independent named `CopyBodyPose` query reads an actor by bone name in an
+SKSE task. It remains available without a registered client or a published body list.
+
 Set every input/output record's `size` to `sizeof(record)` and zero reserved fields. The ABI fixes packing to 8 and uses fixed-width integer fields, POD records and caller buffers; it transfers no STL values or allocated memory. Vector units are meters, axes are the game's Havok axes. Capsule endpoints and endpoint attachment points are body-local; position/xyzw rotation map body-local to Havok world space. There is no player hand remapping: hit hand is right=0, left=1, unavailable=2.
 
 `CopyActorPhysics` atomically copies actor metadata and its complete body array. On `BUFFER`, only required capacity is returned; retry to obtain one coherent sample. All copied bodies share the returned sample ID. Samples are observations from the main actor maintenance pass, not a promise that a cached pose stays live. Native publication acquires graph then world ownership and commits the registry copy before releasing either lock; publication observers dispatch afterward. The stored numerical native identities are comparison keys, never dereferenced by an executor. Samples include main-frame count, the separate prephysics-tick count, and PLANCK's frame time in seconds. Active ragdolls only are published; absence is `NOT_FOUND`, not an assertion that an arbitrary NPC has no collision or no body.

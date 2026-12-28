@@ -22,7 +22,8 @@ _Static_assert(sizeof(PlanckEvent)==72,"event ABI");
 _Static_assert(sizeof(PlanckGeometryRequest)==88,"geometry ABI");
 _Static_assert(offsetof(PlanckSynergyAPI,RegisterClient)==16,"table prefix");
 _Static_assert(offsetof(PlanckSynergyAPI,CopyActorSampleTime)==128,"original x64 revision2 prefix");
-_Static_assert(sizeof(PlanckSynergyAPI)==136,"x64 revision2 time extension");
+_Static_assert(offsetof(PlanckSynergyAPI,CopyBodyPhysics)==136,"x64 revision2 time extension");
+_Static_assert(sizeof(PlanckSynergyAPI)==144,"x64 revision2 body extension");
 _Static_assert(sizeof(PlanckCompoundGeometryAPI)==32,"compound table ABI");
 _Static_assert(sizeof(PlanckBodyGeometry)==72,"compound view ABI");
 _Static_assert(sizeof(PlanckShapeChild)==56,"child view ABI");
@@ -79,6 +80,25 @@ int run_c_consumer(const PlanckSynergyAPI* api) {
         assert(api->CopyActorPhysics(client,42,&actor,bodies,2,&required)==PLANCK_INVALID);
         assert(memcmp(&before,&actor,sizeof(actor))==0 && memcmp(&bodyBefore,&bodies[0],sizeof(bodyBefore))==0);
         bodies[1].size=sizeof(bodies[1]);
+    }
+    {
+        PlanckSynergyAPI prefix=*api;
+        PlanckActorPhysics oneActor={0};
+        PlanckBodyPhysics oneBody={0};
+        assert(!PlanckSupportsCopyBodyPhysics(NULL));
+        assert(PlanckSupportsCopyBodyPhysics(api));
+        prefix.size=136;
+        assert(!PlanckSupportsCopyBodyPhysics(&prefix));
+        prefix=*api; prefix.capabilities &= ~PLANCK_CAP_COPY_BODY_PHYSICS;
+        assert(!PlanckSupportsCopyBodyPhysics(&prefix));
+        prefix=*api; prefix.CopyBodyPhysics=NULL;
+        assert(!PlanckSupportsCopyBodyPhysics(&prefix));
+        prefix=*api; prefix.version=3;
+        assert(!PlanckSupportsCopyBodyPhysics(&prefix));
+        oneActor.size=sizeof(oneActor); oneBody.size=sizeof(oneBody);
+        assert(api->CopyBodyPhysics(client,bodies[1].body,&oneActor,&oneBody)==PLANCK_OK);
+        assert(oneActor.bodyCount==2 && oneActor.sample==actor.sample && oneBody.sample==actor.sample);
+        assert(oneBody.body.bodyGeneration==bodies[1].body.bodyGeneration && oneBody.body.index==1);
     }
     query.size=sizeof(query);query.body=bodies[0].body;query.localPoint.z=.1f;
     endpoint.size=sizeof(endpoint);

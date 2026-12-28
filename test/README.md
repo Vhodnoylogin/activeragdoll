@@ -12,6 +12,12 @@ Outputs must be outside this checkout. `manifest.json` is written only after eve
 
 ## What executes
 
+The C consumer checks the 128-, 136- and 144-byte revision-2 table boundaries
+and the single-body capability. The C++ tests interleave publication and
+single-body reads, check the 72-byte actor prefix and reject replaced actors,
+reused indices, stale generations, suspended worlds and malformed arguments
+without modifying caller output on failure.
+
 The runner compiles the **current** `src/synergy_runtime.cpp` and public headers directly. It never builds a stored copy or an independent model of the service.
 
 | Suite | Boundary and assertions |

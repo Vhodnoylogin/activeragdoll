@@ -72,6 +72,13 @@ void CoherentSnapshotsAndLoading(){
         PlanckActorPhysics actor{sizeof(actor)};PlanckBodyPhysics bodies[2]{};bodies[0].size=bodies[1].size=sizeof(bodies[0]);uint32_t required=0;
         assert(api->CopyActorPhysics(c,42,&actor,bodies,2,&required)==PLANCK_OK);
         assert(bodies[0].sample==actor.sample&&bodies[1].sample==actor.sample&&bodies[0].worldPosition.x==bodies[1].worldPosition.x);
+        PlanckActorPhysics latest{sizeof(latest)};
+        PlanckBodyPhysics selected{sizeof(selected)};
+        assert(api->CopyBodyPhysics(c, bodies[1].body, &latest, &selected) == PLANCK_OK);
+        assert(selected.sample == latest.sample && selected.sample >= actor.sample);
+        assert(selected.body.index == 1 && selected.body.bodyGeneration == bodies[1].body.bodyGeneration);
+        if (latest.mainFrame >= 16)
+            assert(selected.worldPosition.x == static_cast<float>(latest.mainFrame));
         ++reads;observed.store(round);
     }
     publisher.join();assert(reads>=64&&observed.load()==64);
@@ -283,6 +290,58 @@ void SampleClock() {
     assert(api->CopyActorSampleTime(owner, next.body.actor, next.sample, &ns) == PLANCK_STALE && ns == 0);
     assert(api->ReleaseClient(owner) == PLANCK_OK);
 }
+void SelectedBodyPhysics() {
+    Reset();
+    const auto owner = Client("selected.body");
+    PublishActor(42, 999, true, 48, 20, 0.5, Bodies(), nullptr, 918273);
+    const auto ref = Copy(owner).body;
+    PlanckActorPhysics actor{sizeof(actor)};
+    PlanckBodyPhysics body{sizeof(body)};
+    assert(api->CopyBodyPhysics(owner, ref, &actor, &body) == PLANCK_OK);
+    assert(actor.observedAtNs == 918273 && actor.ragdolled && actor.bodyCount == 2);
+    assert(actor.sample == body.sample && body.body.bodyGeneration == ref.bodyGeneration);
+    actor.size = 72;
+    actor.observedAtNs = 42;
+    assert(api->CopyBodyPhysics(owner, ref, &actor, &body) == PLANCK_OK);
+    assert(actor.size == 72 && actor.observedAtNs == 42);
+
+    const auto reject = [&](PlanckToken client, PlanckBodyRef target, PlanckStatus reason) {
+        const auto actorBefore = actor;
+        const auto bodyBefore = body;
+        assert(api->CopyBodyPhysics(client, target, &actor, &body) == reason);
+        assert(std::memcmp(&actor, &actorBefore, sizeof(actor)) == 0);
+        assert(std::memcmp(&body, &bodyBefore, sizeof(body)) == 0);
+    };
+    actor.size = 71;
+    reject(owner, ref, PLANCK_INVALID);
+    actor.size = sizeof(actor);
+    --body.size;
+    reject(owner, ref, PLANCK_INVALID);
+    ++body.size;
+    assert(api->CopyBodyPhysics(owner, ref, nullptr, &body) == PLANCK_INVALID);
+    assert(api->CopyBodyPhysics(owner, ref, &actor, nullptr) == PLANCK_INVALID);
+    reject(0, ref, PLANCK_INVALID);
+    auto other = ref;
+    other.actor.reserved = 1; reject(owner, other, PLANCK_INVALID);
+    other = ref; other.reserved = 1; reject(owner, other, PLANCK_INVALID);
+    other = ref; other.actor.handle = 0; reject(owner, other, PLANCK_INVALID);
+    other = ref; ++other.actor.epoch; reject(owner, other, PLANCK_STALE);
+    other = ref; ++other.actor.actorGeneration; reject(owner, other, PLANCK_STALE);
+    other = ref; ++other.bodyGeneration; reject(owner, other, PLANCK_STALE);
+    other = ref; ++other.index; reject(owner, other, PLANCK_STALE);
+    other.index = UINT32_MAX; reject(owner, other, PLANCK_STALE);
+    Publish(500);
+    reject(owner, ref, PLANCK_STALE);
+    const auto current = Copy(owner).body;
+    SetSuspended(true);
+    reject(owner, current, PLANCK_STALE);
+    SetSuspended(false);
+    Publish(500);
+    reject(owner, current, PLANCK_STALE);
+    const auto next = Copy(owner).body;
+    assert(api->ReleaseClient(owner) == PLANCK_OK);
+    reject(owner, next, PLANCK_INVALID);
+}
 void HitObservationCapacity() {
     Reset();
     const auto owner = Client("hit.observer");
@@ -306,4 +365,4 @@ void HitObservationCapacity() {
     assert(events.count==257 && Hit().hitId && events.count==259);
     assert(api->ReleaseClient(owner)==PLANCK_OK);
 }
-int main(){SampleClock();Lifecycle();CoherentSnapshotsAndLoading();HitPolicies();HitPolicyCandidate();HitObservationCapacity();Drainage();GeometryRequests();PhysicalBridge();InvalidationDuringPolicy();std::cout<<"PASS PLANCK production core, C consumer, lifecycle, coherent snapshots/loading, hit gates, geometry commitments, native endpoint bridge, cancellation interleavings and callback drainage\n";}
+int main(){SampleClock();SelectedBodyPhysics();Lifecycle();CoherentSnapshotsAndLoading();HitPolicies();HitPolicyCandidate();HitObservationCapacity();Drainage();GeometryRequests();PhysicalBridge();InvalidationDuringPolicy();std::cout<<"PASS PLANCK production core, C consumer, lifecycle, coherent snapshots/loading, hit gates, geometry commitments, native endpoint bridge, cancellation interleavings and callback drainage\n";}
