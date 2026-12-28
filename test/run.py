@@ -115,13 +115,22 @@ def generate(out):
         "// @APPLICATION@": block(main, "void ScaleNumericDamage(") + "\n" + block(main, "void ApplyPopulatedMeleeFields("),
     })
     dispatch = (ROOT / "src/pluginapi.cpp").read_text(encoding="utf-8")
+    legacy = (ROOT / "include/planckinterface001.h").read_text(encoding="utf-8")
+    plugin = (ROOT / "include/pluginapi.h").read_text(encoding="utf-8")
+    storage = block(plugin, "struct PlanckInterface001 :").split("private:", 1)[1].rsplit("}", 1)[0]
     fixture("dispatch", {
+        "/*@HIT_RECORD@*/": block(legacy, "struct PlanckHitData"),
+        "/*@HIT_STORAGE@*/": storage,
+        "/*@RECORD_HIT@*/": block(dispatch, "void PlanckInterface001::RecordHit("),
+        "/*@LAST_HIT@*/": block(dispatch, "PlanckHitData PlanckInterface001::GetLastHitData("),
         "/*@GET_API@*/": block(dispatch, "void *GetApi(unsigned int revisionNumber)"),
         "/*@HANDLER@*/": block(dispatch, "void PlanckPluginAPI::ModMessageHandler("),
     })
 
     # These are wiring assertions, separate from executable contract tests.
     checks = {
+        "publish hit before native attack": "g_interface001.RecordHit(" in block(main, "bool HitActor(").split("Actor_HitTarget(")[0],
+        "copied hit event": "extendedHitEvent.extendedHitData = g_interface001.GetLastHitData();" in main,
         "pose reset": "ResetPoseLifetimes();" in block(main, "void ResetObjects()"),
         "world replacement reset": "ResetObjects();" in block(main, "if (world != g_physicsListener.m_world)"),
         "pose listener ownership": "hkpWorld_hasEntityListener" in block(main, "    bool ObservesPoseWorld(bhkWorld* world) {"),

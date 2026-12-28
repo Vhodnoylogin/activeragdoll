@@ -5,7 +5,69 @@
 #include "support/check.h"
 #include <cstdio>
 #include <cstring>
-struct LegacyInterface {} g_interface001;
+#include <atomic>
+#include <barrier>
+#include <mutex>
+#include <optional>
+#include <thread>
+#include <utility>
+
+// Emulate the engine-dependent construction of BSFixedString and observe
+// the real 001 hit record, storage, writer and copied getter. No engine call.
+static std::atomic<unsigned> stringCalls{};
+struct BSFixedString {
+    const char* value;
+    BSFixedString(const char* s) : value(s) { ++stringCalls; }
+};
+struct NiPoint3 { float x{},y{},z{}; };
+struct NiAVObject { BSFixedString m_name; };
+template<class T> using NiPointer = T*;
+namespace PlanckPluginAPI {
+/*@HIT_RECORD@*/;
+struct PlanckInterface001 {
+    void RecordHit(NiAVObject*, const NiPoint3&, const NiPoint3&, bool);
+    PlanckHitData GetLastHitData();
+private:
+/*@HIT_STORAGE@*/
+};
+/*@RECORD_HIT@*/
+/*@LAST_HIT@*/
+}
+PlanckPluginAPI::PlanckInterface001 g_interface001;
+
+static void hitHistory() {
+    assert(!stringCalls.load()); // No string construction at startup or discovery.
+    auto empty=g_interface001.GetLastHitData();
+    assert(!empty.node && !empty.nodeName.value && !empty.isLeft);
+    assert(stringCalls.load());
+    NiAVObject node{"Forearm"};
+    g_interface001.RecordHit(&node,{1,2,3},{-1,-2,-3},true);
+    const auto left=g_interface001.GetLastHitData();
+    g_interface001.RecordHit(nullptr,{2,4,6},{-2,-4,-6},false);
+    const auto right=g_interface001.GetLastHitData();
+    assert(left.node==&node && left.nodeName.value==node.m_name.value && left.isLeft && left.position.x==1);
+    assert(!right.node && !right.nodeName.value && !right.isLeft && right.velocity.z==-6);
+    std::barrier phase(2);
+    std::thread publish([&]{
+        for(unsigned i=1; i<=4096; ++i) {
+            const auto x=static_cast<float>(i);
+            const bool odd=(i%2)!=0;
+            phase.arrive_and_wait();
+            g_interface001.RecordHit(odd?&node:nullptr,{x,2*x,3*x},{-x,-2*x,-3*x},odd);
+        }
+    });
+    for(unsigned i=1; i<=4096; ++i) {
+        phase.arrive_and_wait();
+        const auto hit=g_interface001.GetLastHitData();
+        const auto x=hit.position.x;
+        assert(x>0 && hit.position.z==3*x && hit.velocity.x==-x && hit.velocity.y==-2*x);
+        assert(hit.isLeft==((static_cast<unsigned>(x)%2)!=0));
+        assert(hit.node==(hit.isLeft?&node:nullptr));
+        assert(hit.nodeName.value==(hit.isLeft?node.m_name.value:nullptr));
+    }
+    publish.join();
+    assert(g_interface001.GetLastHitData().position.x==4096);
+}
 PlanckActorPoseAPI pose{sizeof(pose),2,nullptr};
 PlanckActorPoseAPI* GetActorPoseAPI(){return &pose;}
 #define _MESSAGE(...) ((void)0)
@@ -52,5 +114,6 @@ int main(){
     assert(GetApi(5)==GetCompoundGeometryAPI() && GetCompoundGeometryAPI()->version==1);
     assert(GetApi(6)==GetContactsAPI() && GetContactsAPI()->version==1 && GetContactsAPI()->size>=sizeof(PlanckContactsAPI));
     assert(GetApi(7)==GetHitApplicationAPI() && GetHitApplicationAPI()->version==1);
+    hitHistory();
     puts("PASS current API dispatch, stable legacy/pose routing, proposal table versions and contact tail size");
 }

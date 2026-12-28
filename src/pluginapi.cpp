@@ -119,9 +119,30 @@ bool PlanckInterface001::IsRagdollCollisionIgnored(TESObjectREFR *actor) {
     return ragdollCollisionIgnoredActors.find(actor) != ragdollCollisionIgnoredActors.end();
 }
 
+void PlanckInterface001::RecordHit(NiAVObject *node, const NiPoint3 &position, const NiPoint3 &velocity, bool isLeft)
+{
+    PlanckHitData next{};
+    if (node) {
+        next.node = node;
+        next.nodeName = node->m_name;
+    }
+    next.position = position;
+    next.velocity = velocity;
+    next.isLeft = isLeft;
+
+    // Prepare the record before locking. Retire the previous node after unlocking.
+    std::scoped_lock lock(hitLock);
+    if (lastHit) std::swap(*lastHit, next);
+    else lastHit.emplace(next);
+}
+
 PlanckHitData PlanckInterface001::GetLastHitData()
 {
-    return lastHitData; // deliberate copy
+    {
+        std::scoped_lock lock(hitLock);
+        if (lastHit) return *lastHit;
+    }
+    return {};
 }
 
 TESHitEvent *PlanckInterface001::GetCurrentHitEvent() {

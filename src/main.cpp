@@ -1571,15 +1571,7 @@ bool HitActor(Actor *source, Actor *target, NiAVObject *hitNode, const NiPoint3 
 #endif // _DEBUG
 
     // Set last hit data to be read from at the time that the hit event is fired
-    PlanckPluginAPI::PlanckHitData &lastHitData = g_interface001.lastHitData;
-    lastHitData = {};
-    if (hitNode) {
-        lastHitData.node = hitNode;
-        lastHitData.nodeName = hitNode->m_name;
-    }
-    lastHitData.position = hitPosition;
-    lastHitData.velocity = hitVelocity;
-    lastHitData.isLeft = isLeft;
+    g_interface001.RecordHit(hitNode, hitPosition, hitVelocity, isLeft);
 
     g_isCurrentHitFatal = false;
 
@@ -6617,7 +6609,7 @@ void ScriptEventSourceHolder_DispatchHitEventFromHitData_DispatchHitEvent_Hook(E
 
         PlanckPluginAPI::PlanckHitEvent extendedHitEvent{ hitEvent->target, hitEvent->caster, hitEvent->sourceFormID, hitEvent->projectileFormID, hitEvent->flags };
         extendedHitEvent.hitData = hitData;
-        extendedHitEvent.extendedHitData = g_interface001.lastHitData;
+        extendedHitEvent.extendedHitData = g_interface001.GetLastHitData();
         extendedHitEvent.flags &= ~(0xFFFFFF00); // zero out top 3 bytes
         extendedHitEvent.flags |= PlanckPluginAPI::hitEventMagicNumber; // hopefully this never occurs randomly...
 

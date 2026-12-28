@@ -1,5 +1,14 @@
 # PLANCK additive cooperation API revision 2
 
+Loading the module and negotiating tables must not depend on constructing
+a Skyrim string before the runtime check. The original 001 hit record
+contains a `BSFixedString`. Its private storage now starts empty. A gameplay
+hit prepares the complete record before publishing it and releases the prior
+node after unlocking. The 001 getter still returns a value, including the
+original empty value before the first hit. Only call game methods in their
+documented game phases. Loading the DLL alone exercises neither hit handling
+nor SKSE initialization.
+
 The source implements the plain-C table in [planck_synergy.h](../include/planck_synergy.h).
 At PostPostLoad or later, use the registered SKSE name `PLANCK` and the original message.
 With the SKSE VR messaging interface and the caller's plugin handle in scope, discover the table as follows.

@@ -2,6 +2,7 @@
 
 #include <atomic>
 #include <mutex>
+#include <optional>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -43,7 +44,7 @@ namespace PlanckPluginAPI {
 
         bool IsRagdollCollisionIgnored(TESObjectREFR *actor);
 
-        PlanckHitData lastHitData;
+        void RecordHit(NiAVObject *node, const NiPoint3 &position, const NiPoint3 &velocity, bool isLeft);
         TESHitEvent *currentHitEvent = nullptr;
 
         std::mutex ignoredActorsLock;
@@ -58,6 +59,12 @@ namespace PlanckPluginAPI {
 
         std::mutex ragdollCollisionIgnoredActorsLock;
         std::unordered_set<TESObjectREFR *> ragdollCollisionIgnoredActors;
+
+    private:
+        // PlanckHitData contains BSFixedString, whose constructor enters Skyrim.
+        // Leave it disengaged throughout DLL initialization and discovery.
+        std::mutex hitLock;
+        std::optional<PlanckHitData> lastHit;
     };
 }
 
