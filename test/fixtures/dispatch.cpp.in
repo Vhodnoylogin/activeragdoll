@@ -4,13 +4,46 @@
 #include <cassert>
 #include "support/check.h"
 #include <cstdio>
+#include <cstring>
 struct LegacyInterface {} g_interface001;
 PlanckActorPoseAPI pose{sizeof(pose),2,nullptr};
 PlanckActorPoseAPI* GetActorPoseAPI(){return &pose;}
 #define _MESSAGE(...) ((void)0)
 /*@GET_API@*/
+struct SKSEMessagingInterface {
+    struct Message { const char* sender; uint32_t type, dataLen; void* data; };
+};
+namespace PlanckPluginAPI { void ModMessageHandler(SKSEMessagingInterface::Message*); }
+/*@HANDLER@*/
+
+static void discovery() {
+    using PlanckPluginAPI::ModMessageHandler;
+    static_assert(PLANCK_SKSE_GET_INTERFACE == 0x92F38745);
+    assert(std::strcmp(PLANCK_SKSE_RECIPIENT, "PLANCK") == 0);
+    unsigned char buffer[sizeof(PlanckApiRequest) + 3]{};
+    unsigned char empty[sizeof(buffer)]{};
+    SKSEMessagingInterface::Message message{nullptr, 0, sizeof(PlanckApiRequest), buffer + 1};
+    ModMessageHandler(nullptr);
+    ModMessageHandler(&message);
+    message.type = PLANCK_SKSE_GET_INTERFACE;
+    message.data = nullptr;
+    ModMessageHandler(&message);
+    message.data = buffer + 1;
+    for (message.dataLen = 0; message.dataLen < sizeof(PlanckApiRequest); ++message.dataLen)
+        ModMessageHandler(&message);
+    assert(std::memcmp(buffer, empty, sizeof(buffer)) == 0);
+    for (; message.dataLen < sizeof(buffer); ++message.dataLen) {
+        std::memset(buffer, 0xab, sizeof(buffer));
+        ModMessageHandler(&message);
+        PlanckApiRequest returned{};
+        std::memcpy(&returned, buffer + 1, sizeof(returned));
+        assert(returned.getApi == GetApi && returned.getApi(2) == PlanckSynergy::GetAPI());
+        assert(buffer[0] == 0xab && buffer[sizeof(buffer)-2] == 0xab && buffer[sizeof(buffer)-1] == 0xab);
+    }
+}
 int main(){
     using namespace PlanckSynergy;
+    discovery();
     assert(GetApi(0)==nullptr && GetApi(999)==nullptr);
     assert(GetApi(1)==&g_interface001 && GetApi(PLANCK_QUERY_ACTOR_POSE)==&pose);
     assert(GetApi(2)==GetAPI() && GetAPI()->version==2 && GetAPI()->size>=sizeof(PlanckSynergyAPI));

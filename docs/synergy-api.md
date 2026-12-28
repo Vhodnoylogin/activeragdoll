@@ -1,6 +1,25 @@
 # PLANCK additive cooperation API revision 2
 
-The source implements the plain-C table in [planck_synergy.h](../include/planck_synergy.h). Request revision `2` through the existing SKSE PLANCK message's `GetApiFunction`, at PostPostLoad or later. Check the returned table's `version`, `size` and `capabilities` before using it. Revision 001, its vtable and its extended hit event are unchanged. This extension is development source, not a qualified native release.
+The source implements the plain-C table in [planck_synergy.h](../include/planck_synergy.h).
+At PostPostLoad or later, use the registered SKSE name `PLANCK` and the original message.
+With the SKSE VR messaging interface and the caller's plugin handle in scope, discover the table as follows.
+
+```cpp
+PlanckApiRequest request{};
+if (!messaging || !messaging->Dispatch(handle, PLANCK_SKSE_GET_INTERFACE, &request,
+                                       sizeof(request), PLANCK_SKSE_RECIPIENT) || !request.getApi)
+    return;
+const auto* api = static_cast<const PlanckSynergyAPI*>(request.getApi(PLANCK_QUERY_SYNERGY));
+if (!api || api->size < offsetof(PlanckSynergyAPI, CopyActorPhysics) + sizeof(api->CopyActorPhysics) ||
+    api->version != 2 || !(api->capabilities & PLANCK_CAP_ACTORS) || !api->RegisterClient ||
+    !api->ReleaseClient || !api->CopyActorPhysics)
+    return;
+```
+
+The selectors `PLANCK_QUERY_*` choose services. Each table has its own version, size and required functions.
+Check only the prefix you use. For example, the physical interop selector is 3 and its table version is 1.
+The message accepts at least one function pointer and preserves any trailing bytes.
+Revision 001, its vtable and its extended hit event remain unchanged. The cooperation API is under development.
 
 ## Ownership and callback lifetime
 

@@ -1,4 +1,5 @@
 #include <vector>
+#include <cstring>
 
 #include "config.h"
 #include "pluginapi.h"
@@ -10,12 +11,7 @@ PlanckActorPoseAPI* GetActorPoseAPI();
 
 using namespace PlanckPluginAPI;
 
-// A message used to fetch PLANCK's interface
-struct PlanckMessage {
-    enum { kMessage_GetInterface = 0x92F38745 }; // Randomly generated
-    void *(*GetApiFunction)(unsigned int revisionNumber) = nullptr;
-};
-
+static_assert(sizeof(PlanckApiRequest) == sizeof(PlanckGetApiFn));
 // Interface classes are stored statically
 PlanckInterface001 g_interface001;
 
@@ -23,24 +19,25 @@ PlanckInterface001 g_interface001;
 void *GetApi(unsigned int revisionNumber) {
     switch (revisionNumber) {
     case PLANCK_QUERY_ACTOR_POSE: return GetActorPoseAPI();
-    case 1:	_MESSAGE("Interface revision 1 requested"); return &g_interface001;
-    case 2: return const_cast<PlanckSynergyAPI*>(PlanckSynergy::GetAPI());
-    case 3: return const_cast<PlanckPhysicalInteropAPI*>(PlanckSynergy::GetPhysicalInteropAPI());
-    case 4: return const_cast<PlanckDriveAPI*>(PlanckSynergy::GetDriveAPI());
-    case 5: return const_cast<PlanckCompoundGeometryAPI*>(PlanckSynergy::GetCompoundGeometryAPI());
-    case 6: return const_cast<PlanckContactsAPI*>(PlanckSynergy::GetContactsAPI());
-    case 7: return const_cast<PlanckHitApplicationAPI*>(PlanckSynergy::GetHitApplicationAPI());
+    case PLANCK_QUERY_LEGACY_001:	_MESSAGE("Interface revision 1 requested"); return &g_interface001;
+    case PLANCK_QUERY_SYNERGY: return const_cast<PlanckSynergyAPI*>(PlanckSynergy::GetAPI());
+    case PLANCK_QUERY_PHYSICAL_INTEROP: return const_cast<PlanckPhysicalInteropAPI*>(PlanckSynergy::GetPhysicalInteropAPI());
+    case PLANCK_QUERY_DRIVE: return const_cast<PlanckDriveAPI*>(PlanckSynergy::GetDriveAPI());
+    case PLANCK_QUERY_COMPOUND_GEOMETRY: return const_cast<PlanckCompoundGeometryAPI*>(PlanckSynergy::GetCompoundGeometryAPI());
+    case PLANCK_QUERY_CONTACTS: return const_cast<PlanckContactsAPI*>(PlanckSynergy::GetContactsAPI());
+    case PLANCK_QUERY_HIT_APPLICATION: return const_cast<PlanckHitApplicationAPI*>(PlanckSynergy::GetHitApplicationAPI());
     }
     return nullptr;
 }
 
 // Handles skse mod messages requesting to fetch API functions from PLANCK
 void PlanckPluginAPI::ModMessageHandler(SKSEMessagingInterface::Message *message) {
-    if (message->type == PlanckMessage::kMessage_GetInterface) {
-        PlanckMessage *planckMessage = (PlanckMessage *)message->data;
-        planckMessage->GetApiFunction = GetApi;
-        _MESSAGE("Provided PLANCK plugin interface to \"%s\"", message->sender);
-    }
+    if (!message || message->type != PLANCK_SKSE_GET_INTERFACE ||
+        !message->data || message->dataLen < sizeof(PlanckApiRequest))
+        return;
+    const PlanckApiRequest reply{GetApi};
+    std::memcpy(message->data, &reply, sizeof(reply));
+    _MESSAGE("Provided PLANCK plugin interface to \"%s\"", message->sender ? message->sender : "<unknown>");
 }
 
 // PLANCK build numbers are made up as follows: V01.00.05.00

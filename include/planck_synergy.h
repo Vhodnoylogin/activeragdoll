@@ -17,6 +17,19 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
+/* Send a zero-initialized request to PLANCK through SKSE. The message id
+ * identifies the handshake. Its selectors identify services, not table versions.
+ * Use the returned function only after successful delivery and check each table. */
+#define PLANCK_SKSE_RECIPIENT "PLANCK"
+#define PLANCK_SKSE_GET_INTERFACE UINT32_C(0x92F38745)
+typedef void* (PLANCK_CALL *PlanckGetApiFn)(unsigned int selector);
+typedef struct PlanckApiRequest { PlanckGetApiFn getApi; } PlanckApiRequest;
+enum {
+    PLANCK_QUERY_LEGACY_001=1, PLANCK_QUERY_SYNERGY=2, PLANCK_QUERY_PHYSICAL_INTEROP=3,
+    PLANCK_QUERY_DRIVE=4, PLANCK_QUERY_COMPOUND_GEOMETRY=5, PLANCK_QUERY_CONTACTS=6,
+    PLANCK_QUERY_HIT_APPLICATION=7
+};
+
 typedef uint64_t PlanckToken;
 typedef uint32_t PlanckStatus;
 enum { PLANCK_OK=0, PLANCK_INVALID=1, PLANCK_STALE=2, PLANCK_NOT_FOUND=3,

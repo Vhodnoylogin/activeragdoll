@@ -9045,7 +9045,7 @@ extern "C" {
         _MESSAGE("PLANCK v%s", ACTIVERAGDOLL_VERSION_VERSTRING);
 
         info->infoVersion = PluginInfo::kInfoVersion;
-        info->name = "PLANCK";
+        info->name = PLANCK_SKSE_RECIPIENT;
         info->version = ACTIVERAGDOLL_VERSION_MAJOR;
 
         g_pluginHandle = skse->GetPluginHandle();

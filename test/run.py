@@ -114,7 +114,11 @@ def generate(out):
         "// @SCOPE@": main[scope_start:main.index("bool HitActor(", scope_start)],
         "// @APPLICATION@": block(main, "void ScaleNumericDamage(") + "\n" + block(main, "void ApplyPopulatedMeleeFields("),
     })
-    fixture("dispatch", {"/*@GET_API@*/": block((ROOT / "src/pluginapi.cpp").read_text(encoding="utf-8"), "void *GetApi(unsigned int revisionNumber)")})
+    dispatch = (ROOT / "src/pluginapi.cpp").read_text(encoding="utf-8")
+    fixture("dispatch", {
+        "/*@GET_API@*/": block(dispatch, "void *GetApi(unsigned int revisionNumber)"),
+        "/*@HANDLER@*/": block(dispatch, "void PlanckPluginAPI::ModMessageHandler("),
+    })
 
     # These are wiring assertions, separate from executable contract tests.
     checks = {

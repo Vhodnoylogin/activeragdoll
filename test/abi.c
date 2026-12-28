@@ -8,6 +8,7 @@
 #include "support/check.h"
 #include <stddef.h>
 #include <string.h>
+_Static_assert(sizeof(PlanckApiRequest)==8 && offsetof(PlanckApiRequest,getApi)==0,"SKSE discovery ABI");
 _Static_assert(sizeof(PlanckPhysicalInteropAPI)==16,"native bridge table");
 _Static_assert(sizeof(PlanckNativeEndpoint)==144,"native borrowed endpoint ABI");
 _Static_assert(sizeof(PlanckToken)==8,"64 bit handles");
