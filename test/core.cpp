@@ -16,7 +16,18 @@ static_assert(std::is_standard_layout_v<PlanckHitSnapshot> && std::is_trivially_
 PlanckToken Client(const char* name){PlanckClientIdentity i{sizeof(i),0,{}};assert(strlen(name)<sizeof(i.id));std::memcpy(i.id,name,strlen(name)+1);PlanckToken c=0;assert(api->RegisterClient(&i,&c)==PLANCK_OK);return c;}
 std::vector<BodySample> Bodies(uintptr_t first=100){
     std::vector<BodySample> b(2);
-    for(size_t i=0;i<b.size();++i){b[i].identity=first+i;b[i].lineage=777;b[i].state.size=sizeof(PlanckBodyPhysics);b[i].state.capsule=1;b[i].state.capsuleRadius=.1f;b[i].state.capsuleB.z=.5f;b[i].state.worldRotation[3]=1;}
+    for (size_t i = 0; i < b.size(); ++i) {
+        auto& row = b[i];
+        row.identity = first + i;
+        row.lineage = 777;
+        row.world = 888;
+        row.rootShape = 1200 + i;
+        row.state.size = sizeof(PlanckBodyPhysics);
+        row.state.capsule = 1;
+        row.state.capsuleRadius = .1f;
+        row.state.capsuleB.z = .5f;
+        row.state.worldRotation[3] = 1;
+    }
     return b;
 }
 void Publish(uintptr_t first=100){PublishActor(42,999,false,10,20,1.,Bodies(first));}
@@ -147,8 +158,13 @@ void GeometryRequests(){
     PlanckRequestResult result{sizeof(result)};
     assert(api->GetRequestResult(c,request,&result)==PLANCK_OK&&result.stage==PLANCK_REQUEST_ACCEPTED);
     unsigned called=0;
-    auto execute=+[](PlanckToken id,const BodySample& body,const PlanckGeometryRequest& p,const std::vector<PlanckCapsuleEdit>&,void* x,BodySample&){
+    auto execute=+[](PlanckToken id,const BodySample& body,const PlanckGeometryRequest& p,const std::vector<PlanckCapsuleEdit>&,void* x,BodySample& applied){
         assert(id);
+        applied=body;
+        applied.rootShape=6789;
+        applied.state.capsuleA=p.capsuleA;
+        applied.state.capsuleB=p.capsuleB;
+        applied.state.capsuleRadius=p.radius;
         assert(body.identity==100&&p.radius==.12f);++*static_cast<unsigned*>(x);return PlanckStatus(PLANCK_OK);
     };
     DeferredEvents deferred;ProcessActorGeometry(42,999,Bodies(),execute,&called,&deferred);
@@ -176,9 +192,47 @@ void GeometryRequests(){
     Reset();assert(api->ReleaseClient(c)==PLANCK_OK);
     SetGeometryExecutorAvailable(false);
 }
+void VerifyGeometryAdoption() {
+    Reset();
+    SetGeometryExecutorAvailable(true);
+    const auto client = Client("geometry.confirmation");
+    Publish();
+    const auto original = Copy(client);
+    auto request = Geometry(original);
+    unsigned calls = 0;
+    // Simulate an executor that returns OK after a setter without observing the requested capsule.
+    auto unchanged = +[](PlanckToken, const BodySample& source, const PlanckGeometryRequest&,
+                         const std::vector<PlanckCapsuleEdit>&, void* context, BodySample& applied) {
+        ++*static_cast<unsigned*>(context);
+        applied = source;
+        return PlanckStatus(PLANCK_OK);
+    };
+    for (const bool moved : {true, false}) {
+        PlanckToken token{};
+        assert(api->RequestActorGeometry(client, &request, &token) == PLANCK_OK);
+        auto live = Bodies();
+        if (moved) ++live.front().world;
+        DeferredEvents events;
+        ProcessActorGeometry(42, 999, live, unchanged, &calls, &events);
+        assert(calls == (moved ? 0u : 1u));
+        PlanckRequestResult result{sizeof(result)};
+        assert(api->GetRequestResult(client, token, &result) == PLANCK_OK);
+        assert(result.stage == PLANCK_REQUEST_REJECTED && result.status == PLANCK_STALE);
+        assert(events.size() == 1 && events.front().type == PLANCK_REQUEST_RESULT);
+        const auto now = Copy(client);
+        assert(now.geometryRevision == original.geometryRevision && now.sample == original.sample);
+        assert(now.capsuleRadius == original.capsuleRadius);
+        assert(api->ReleaseLease(client, token) == PLANCK_OK);
+        // Drain the pending check and prove that a later request rearms it.
+        ProcessActorGeometry(42, 999, live, unchanged, &calls, &events);
+        assert(events.size() == 1);
+    }
+    assert(api->ReleaseClient(client) == PLANCK_OK);
+    SetGeometryExecutorAvailable(false);
+}
 PlanckStatus ResolveTest(PlanckToken c,PlanckToken lease,const PlanckEndpoint& e,PlanckEndpointVisitor visitor,void* context){
     PlanckNativeEndpoint n{};n.size=sizeof(n);n.rigidBody=100;n.world=888;n.endpoint=e;n.worldRotation[3]=1;
-    return VisitResolvedEndpoint(c,lease,999,100,777,n,visitor,context);
+    return VisitResolvedEndpoint(c,lease,999,Bodies().front(),n,visitor,context);
 }
 void PhysicalBridge(){
     Reset();auto c=Client("native.bridge");Publish();auto body=Copy(c);PlanckEndpoint e{sizeof(e)};
@@ -452,6 +506,7 @@ int main() {
     HitObservationCapacity();
     Drainage();
     GeometryRequests();
+    VerifyGeometryAdoption();
     PhysicalBridge();
     InvalidationDuringPolicy();
     std::cout << "PASS PLANCK production core, C consumer, lifecycle, coherent snapshots/loading, "

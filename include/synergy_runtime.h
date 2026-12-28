@@ -58,9 +58,11 @@ namespace PlanckSynergy {
     // acquisition. Only the freshly captured sample is given to the executor.
     void ProcessActorGeometry(uint32_t handle,uintptr_t modelIdentity, const std::vector<BodySample>& liveBodies,
         NativeGeometryExecutor,void*,DeferredEvents*);
-    PlanckStatus VisitResolvedEndpoint(PlanckToken client,PlanckToken lease,
-        uintptr_t modelIdentity,uintptr_t bodyIdentity,uintptr_t lineage,
-        const PlanckNativeEndpoint&,PlanckEndpointVisitor,void*);
+    // A fresh capture must agree with the published world and shape as well as
+    // the body's identity before the visitor can see an engine address.
+    PlanckStatus VisitResolvedEndpoint(PlanckToken client, PlanckToken lease,
+        uintptr_t modelIdentity, const BodySample& live, const PlanckNativeEndpoint&,
+        PlanckEndpointVisitor, void*);
     uint64_t MonotonicNowNs();
     void PublishActor(uint32_t handle, uintptr_t modelIdentity, bool ragdolled,
         uint64_t frame, uint64_t tick, double time, const std::vector<BodySample>& bodies,

@@ -213,6 +213,36 @@ int main(){
     };
     fakeThread=2;assert(PlanckSynergy::GetPhysicalInteropAPI()->WithAttachmentEndpoint(client,endpoint.lease,visit,live)==PLANCK_BUSY);fakeThread=1;
     assert(PlanckSynergy::GetPhysicalInteropAPI()->WithAttachmentEndpoint(client,endpoint.lease,visit,live)==PLANCK_OK);
+    // All engine pointers except the world still match. The old lease must
+    // not authorize a visit during the gap before the next actor publication.
+    hkpWorld otherWorld;
+    bhkWorld movedWorld{{&otherWorld}};
+    TESObjectCELL otherCell{&movedWorld};
+    target.parentCell = &otherCell;
+    ragdoll.world = &otherWorld;
+    live->world = &otherWorld;
+    unsigned entered = 0;
+    const auto probe = +[](const PlanckNativeEndpoint*,void* ctx) -> PlanckStatus {
+        ++*static_cast<unsigned*>(ctx);
+        return PLANCK_OK;
+    };
+    auto tryVisit = [&]() {
+        return PlanckSynergy::GetPhysicalInteropAPI()->WithAttachmentEndpoint(client, endpoint.lease, probe, &entered);
+    };
+    const auto worldMismatch = tryVisit();
+    target.parentCell = &cell;
+    ragdoll.world = &world;
+    live->world = &world;
+    hkpCapsuleShape otherShape;
+    live->collidable.m_shape = &otherShape;
+    const auto shapeMismatch = tryVisit();
+    live->collidable.m_shape = &shape;
+    shape.m_radius = .25f;
+    const auto radiusMismatch = tryVisit();
+    shape.m_radius = .1f;
+    const auto restored = tryVisit();
+    assert(worldMismatch == PLANCK_STALE && shapeMismatch == PLANCK_STALE);
+    assert(radiusMismatch == PLANCK_STALE && restored == PLANCK_OK && entered == 1);
     PlanckGeometryRequest g{sizeof(g),0,b.body,b.geometryRevision,{0,0,0},{0,0,.7f},.15f,0};PlanckToken request=0;
     assert(api->RequestActorGeometry(client,&g,&request)==PLANCK_OK);
     world.critical=1;PublishSynergyActor(&target);
@@ -224,6 +254,7 @@ int main(){
     auto* adopted=dynamic_cast<hkpCapsuleShape*>(live->collidable.m_shape);assert(adopted&&adopted!=&shape&&adopted->m_radius==.15f&&shape.m_radius==.1f);
     assert(adopted->getVertex(1).z==.7f&&shape.getVertex(1).z==.5f);
     assert(adopted->getVertex(0).w==.15f&&adopted->getVertex(1).w==.15f);
+    assert(tryVisit()==PLANCK_OK && entered==2);
     assert(api->ReleaseLease(client,request)==PLANCK_OK);
     const auto address=reinterpret_cast<uintptr_t>(live);
     afterWorldUnlock=[&]{
@@ -253,6 +284,13 @@ int main(){
     sourceList.m_enabledChildren[0]&=~2u;sourceList.m_numDisabledChildren=1;bhkShape listWrapper{{&sourceList}};sourceList.m_userData=reinterpret_cast<uintptr_t>(&listWrapper);
     listBody->collidable.m_shape=&sourceList;ragdoll.m_rigidBodies.push_back(listBody);PublishSynergyActor(&target);
     assert(api->CopyActorPhysics(client,42,&a,&b,1,&needed)==PLANCK_OK);
+    query.body = b.body;
+    assert(api->AcquireAttachmentEndpoint(client, &query, &endpoint) == PLANCK_OK);
+    sourceList.m_childInfo[1].m_collisionFilterInfo ^= 1;
+    assert(tryVisit() == PLANCK_STALE && entered == 2);
+    sourceList.m_childInfo[1].m_collisionFilterInfo ^= 1;
+    assert(tryVisit() == PLANCK_OK && entered == 3);
+    assert(api->ReleaseLease(client, endpoint.lease) == PLANCK_OK);
     PlanckBodyGeometry geometry{sizeof(geometry)};PlanckShapeChild children[2]{};for(auto& child:children)child.size=sizeof(child);
     assert(compound->CopyBodyGeometry(client,b.body,&geometry,nullptr,0,&needed)==PLANCK_BUFFER&&needed==2);
     assert(compound->CopyBodyGeometry(client,b.body,&geometry,children,2,&needed)==PLANCK_OK&&geometry.geometryRevision==1&&geometry.shapeKind==PLANCK_SHAPE_LIST);

@@ -102,14 +102,14 @@ bool SameChildren(const BodySample& a,const BodySample& b){
     }
     return true;
 }
-bool SameShapeData(const BodySample& a, const BodySample& b) {
-    return SameChildren(a, b) &&
+bool SameGeometry(const BodySample& a, const BodySample& b) {
+    return a.rootShape == b.rootShape && SameChildren(a, b) &&
         a.state.capsule == b.state.capsule && a.state.capsuleRadius == b.state.capsuleRadius &&
         std::memcmp(&a.state.capsuleA, &b.state.capsuleA, sizeof(PlanckVec3)) == 0 &&
         std::memcmp(&a.state.capsuleB, &b.state.capsuleB, sizeof(PlanckVec3)) == 0;
 }
-bool SameGeometry(const BodySample& a, const BodySample& b) {
-    return a.rootShape == b.rootShape && SameShapeData(a, b);
+bool SameBodyIdentity(const BodySample& a, const BodySample& b) {
+    return a.identity == b.identity && a.lineage == b.lineage && a.world == b.world;
 }
 PlanckStatus ClientStatus(Registry& r,PlanckToken client,bool closing=false) {
     auto it=r.clients.find(client);
@@ -863,6 +863,28 @@ static bool MatchesRequestRevision(const Resource& request,const BodySample& bod
     const auto expected=request.geometry.expectedRevision;
     return body.state.geometryRevision==expected || (request.nativeCommitted && body.state.geometryRevision==expected+1);
 }
+static bool ConfirmedGeometry(const Resource& request, const BodySample& captured, const BodySample& applied) {
+    if (!SameBodyIdentity(captured, applied) || !applied.rootShape) return false;
+    const auto matches = [](const PlanckVec3& a, const PlanckVec3& b) {
+        return a.x == b.x && a.y == b.y && a.z == b.z;
+    };
+    if (request.edits.empty()) {
+        const auto& expected = request.geometry;
+        return applied.state.capsule && applied.state.capsuleRadius == expected.radius &&
+            matches(applied.state.capsuleA, expected.capsuleA) &&
+            matches(applied.state.capsuleB, expected.capsuleB);
+    }
+    if (!applied.listIdentity || applied.children.size() != captured.children.size() ||
+        applied.children.empty() || applied.children.size() > 256) return false;
+    for (const auto& edit : request.edits) {
+        if (edit.index >= applied.children.size()) return false;
+        const auto& child = applied.children[edit.index].state;
+        if (child.shapeKind != PLANCK_SHAPE_CAPSULE || child.radius != edit.radius ||
+            !matches(child.capsuleA, edit.capsuleA) || !matches(child.capsuleB, edit.capsuleB))
+            return false;
+    }
+    return true;
+}
 void ProcessActorGeometry(uint32_t handle,uintptr_t model,const std::vector<BodySample>& live,
     NativeGeometryExecutor execute,void* context,DeferredEvents* deferred){
     if(!execute)return;
@@ -891,7 +913,7 @@ void ProcessActorGeometry(uint32_t handle,uintptr_t model,const std::vector<Body
             else{
                 copied=live[res->geometry.body.index];
                 const bool supported=!res->edits.empty() ? copied.listIdentity!=0 : copied.state.capsule!=0;
-                if(copied.identity!=body->identity||copied.lineage!=body->lineage||!supported||
+                if(!SameBodyIdentity(copied,*body)||!supported||
                     !MatchesRequestRevision(*res,*body)||(!res->nativeCommitted&&!SameGeometry(copied,*body)))status=PLANCK_STALE;
             }
             res->dispatched=true;++res->inFlight;
@@ -907,26 +929,18 @@ void ProcessActorGeometry(uint32_t handle,uintptr_t model,const std::vector<Body
             if(!body||!MatchesRequestRevision(*res,*body))status=PLANCK_STALE;
             if(status==NativeGeometryPending){res->nativeCommitted=true;continue;}
             if(status==PLANCK_BUSY)continue;
-            if(status==PLANCK_OK&&!res->edits.empty()){
-                if(applied.identity!=copied.identity||applied.lineage!=copied.lineage||!applied.listIdentity||
-                    applied.children.size()!=copied.children.size()||applied.children.empty()||applied.children.size()>256)status=PLANCK_STALE;
-                for(const auto& edit:res->edits)if(status==PLANCK_OK){
-                    if(edit.index>=applied.children.size())status=PLANCK_STALE;
-                    else{
-                        const auto& child=applied.children[edit.index].state;
-                        if(child.shapeKind!=PLANCK_SHAPE_CAPSULE||child.radius!=edit.radius||
-                            std::memcmp(&child.capsuleA,&edit.capsuleA,sizeof(PlanckVec3))||
-                            std::memcmp(&child.capsuleB,&edit.capsuleB,sizeof(PlanckVec3)))status=PLANCK_STALE;
-                    }
-                }
-            }
+            if (status == PLANCK_OK && !ConfirmedGeometry(*res, copied, applied))
+                status = PLANCK_STALE;
             res->nativeCommitted=false;res->active=false;res->result.status=status;
             if(status==PLANCK_OK){
-                if(!res->edits.empty()){
-                    body->rootShape=applied.rootShape;body->listIdentity=applied.listIdentity;body->children=std::move(applied.children);
-                } else{
-                    body->state.capsuleA=res->geometry.capsuleA;body->state.capsuleB=res->geometry.capsuleB;
-                    body->state.capsuleRadius=res->geometry.radius;body->rootShape=0; // Next capture identifies the new root.
+                body->rootShape = applied.rootShape;
+                if (!res->edits.empty()) {
+                    body->listIdentity = applied.listIdentity;
+                    body->children = std::move(applied.children);
+                } else {
+                    body->state.capsuleA = applied.state.capsuleA;
+                    body->state.capsuleB = applied.state.capsuleB;
+                    body->state.capsuleRadius = applied.state.capsuleRadius;
                 }
                 if(body->state.geometryRevision==res->geometry.expectedRevision)++body->state.geometryRevision;
                 auto& actor=r.actors.at(handle);const auto sample=++r.sample;actor.state.sample=sample;
@@ -939,17 +953,18 @@ void ProcessActorGeometry(uint32_t handle,uintptr_t model,const std::vector<Body
     }
     if(deferred)deferred->insert(deferred->end(),events.begin(),events.end());else DispatchEvents(events);
 }
-PlanckStatus VisitResolvedEndpoint(PlanckToken owner,PlanckToken lease,uintptr_t model,
-    uintptr_t identity,uintptr_t lineage,const PlanckNativeEndpoint& native,PlanckEndpointVisitor visitor,void* context){
+PlanckStatus VisitResolvedEndpoint(PlanckToken owner, PlanckToken lease, uintptr_t model,
+    const BodySample& live, const PlanckNativeEndpoint& native, PlanckEndpointVisitor visitor, void* context) {
     auto& r=State();std::lock_guard nativeGuard(r.nativeGate);PlanckNativeEndpoint copied=native;
     {
         std::lock_guard guard(r.lock);auto status=ClientStatus(r,owner);if(status)return status;
         auto resource=Owned(r,owner,lease);
         if(!resource||resource->kind!=Kind::Endpoint)return PLANCK_INVALID;
-        auto* body=FindBody(r,resource->endpoint.body);
-        auto actor=r.actors.find(resource->endpoint.body.actor.handle);
-        if(!resource->active||!body||actor==r.actors.end()||actor->second.model!=model||
-            body->identity!=identity||body->lineage!=lineage||native.rigidBody!=identity||!native.world)
+        auto* actor = FindActor(r, resource->endpoint.body.actor);
+        auto* body = FindBody(actor, resource->endpoint.body);
+        if (!resource->active || !body || actor->model != model || !native.rigidBody || !native.world ||
+            native.rigidBody != live.identity || native.world != live.world ||
+            !SameBodyIdentity(*body, live) || !SameGeometry(*body, live))
             return PLANCK_STALE;
         copied.size=sizeof(copied);copied.endpoint=resource->endpoint;
         copied.sample=body->state.sample;copied.geometryRevision=body->state.geometryRevision;
@@ -965,12 +980,7 @@ uint64_t MonotonicNowNs() {
 namespace {
 bool SameBodies(const ActorState& actor, uintptr_t model, const std::vector<BodySample>& live) {
     if (actor.model != model || actor.bodies.size() != live.size()) return false;
-    for (size_t i = 0; i < live.size(); ++i) {
-        const auto& previous = actor.bodies[i];
-        if (previous.identity != live[i].identity || previous.lineage != live[i].lineage ||
-            previous.world != live[i].world) return false;
-    }
-    return true;
+    return std::equal(actor.bodies.begin(), actor.bodies.end(), live.begin(), SameBodyIdentity);
 }
 
 bool RefreshBodies(ActorState& actor, const std::vector<BodySample>& live) {
@@ -985,10 +995,7 @@ bool RefreshBodies(ActorState& actor, const std::vector<BodySample>& live) {
         const auto& incoming = live[i];
         const auto ref = previous.state.body;
         const auto revision = previous.state.geometryRevision;
-        // A successful direct capsule edit already advanced the revision. Its
-        // new shape address is unknown until the first subsequent capture.
-        const bool edited = (previous.rootShape && previous.rootShape != incoming.rootShape) ||
-                             !SameShapeData(previous, incoming);
+        const bool edited = !SameGeometry(previous, incoming);
         if (edited) {
             previous.listIdentity = incoming.listIdentity;
             previous.children = incoming.children;

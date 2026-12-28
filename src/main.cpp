@@ -4437,11 +4437,23 @@ void RetireSynergyGeometry(uintptr_t identity)
     // Reference release can destroy engine objects; do it outside our mutex.
 }
 
-void CaptureSynergyList(PlanckSynergy::BodySample& sample,hkpRigidBody* body)
+// A single shape snapshot format for publication, contact evidence, native
+// visits and verification of shape adoption. The caller supplies a fresh row.
+void CaptureSynergyGeometry(PlanckSynergy::BodySample& sample, hkpRigidBody* body)
 {
+    sample.identity = reinterpret_cast<uintptr_t>(body);
     sample.world = reinterpret_cast<uintptr_t>(body->getWorld());
-    sample.rootShape = reinterpret_cast<uintptr_t>(body->getCollidable()->m_shape);
-    auto* list=DYNAMIC_CAST(body->getCollidable()->m_shape,hkpShape,hkpListShape);
+    auto* root = body->getCollidable()->m_shape;
+    sample.rootShape = reinterpret_cast<uintptr_t>(root);
+    if (!root) return;
+    if (auto* capsule = DYNAMIC_CAST(root,hkpShape,hkpCapsuleShape)) {
+        sample.state.capsule = 1;
+        sample.state.capsuleA = SynergyVector(HkVectorToNiPoint(capsule->getVertex(0)));
+        sample.state.capsuleB = SynergyVector(HkVectorToNiPoint(capsule->getVertex(1)));
+        sample.state.capsuleRadius = capsule->m_radius;
+        return;
+    }
+    auto* list=DYNAMIC_CAST(root,hkpShape,hkpListShape);
     if(!list||list->m_childInfo.getSize()<=0||list->m_childInfo.getSize()>256)return;
     sample.listIdentity=reinterpret_cast<uintptr_t>(list);
     sample.children.reserve(list->m_childInfo.getSize());
@@ -4529,7 +4541,8 @@ PlanckStatus ApplySynergyGeometry(PlanckToken requestId,const PlanckSynergy::Bod
             if(body->getCollidable()->m_shape!=it->second->wrapper->shape.val())return PlanckSynergy::NativeGeometryPending;
             ClearSynergyShapeBackPointers(it->second->previous);
             it->second->previous.reset();
-            if(!edits.empty()){applied=sample;applied.children.clear();CaptureSynergyList(applied,body);}
+            applied.lineage = sample.lineage;
+            CaptureSynergyGeometry(applied, body);
             return PLANCK_OK;
         }
     }
@@ -4565,7 +4578,8 @@ PlanckStatus ApplySynergyGeometry(PlanckToken requestId,const PlanckSynergy::Bod
     body->setShape(replacement);
     if(body->getCollidable()->m_shape!=replacement)return PlanckSynergy::NativeGeometryPending;
     ClearSynergyShapeBackPointers(next->previous);next->previous.reset();
-    if(!edits.empty()){applied=sample;applied.children.clear();CaptureSynergyList(applied,body);}
+    applied.lineage = sample.lineage;
+    CaptureSynergyGeometry(applied, body);
     return PLANCK_OK;
 }
 
@@ -4607,7 +4621,6 @@ void PublishSynergyActor(Actor* actor)
                     hkpRigidBody* body=ragdoll->m_rigidBodies[i];
                     if (!body || body->getWorld()!=world->world.val()) continue;
                     PlanckSynergy::BodySample sample;
-                    sample.identity=reinterpret_cast<uintptr_t>(body);
                     sample.lineage=reinterpret_cast<uintptr_t>(ragdoll);
                     auto& state=sample.state;
                     state.size=sizeof(state);
@@ -4618,13 +4631,7 @@ void PublishSynergyActor(Actor* actor)
                         const char* name=ragdoll->m_skeleton->m_bones[boneIndex].m_name.cString();
                         if (name) strncpy_s(state.boneName,name,_TRUNCATE);
                     }
-                    if (auto shape=DYNAMIC_CAST(body->getCollidable()->m_shape,hkpShape,hkpCapsuleShape)) {
-                        state.capsule=1;
-                        state.capsuleA=SynergyVector(HkVectorToNiPoint(shape->getVertex(0)));
-                        state.capsuleB=SynergyVector(HkVectorToNiPoint(shape->getVertex(1)));
-                        state.capsuleRadius=shape->m_radius;
-                    }
-                    CaptureSynergyList(sample,body);
+                    CaptureSynergyGeometry(sample, body);
                     samples.push_back(std::move(sample));
                 }
             }
@@ -4649,14 +4656,7 @@ PlanckSynergy::ContactOrigin CapturePotentialContact(ContactPairSample& pair) no
         for (unsigned i = 0; i < 2; ++i) {
             auto* body = event.m_bodies[i];
             auto& side = sides[i];
-            side.geometry.identity = reinterpret_cast<uintptr_t>(body);
-            if (auto* capsule = DYNAMIC_CAST(body->getCollidable()->m_shape,hkpShape,hkpCapsuleShape)) {
-                side.geometry.state.capsule = 1;
-                side.geometry.state.capsuleA = SynergyVector(HkVectorToNiPoint(capsule->getVertex(0)));
-                side.geometry.state.capsuleB = SynergyVector(HkVectorToNiPoint(capsule->getVertex(1)));
-                side.geometry.state.capsuleRadius = capsule->m_radius;
-            }
-            CaptureSynergyList(side.geometry, body);
+            CaptureSynergyGeometry(side.geometry, body);
             side.shapeKey = UINT32_MAX;
             // A leaf-to-root key identifies a direct child only on a flat capsule list.
             if (side.geometry.listIdentity && std::all_of(side.geometry.children.begin(), side.geometry.children.end(),
@@ -4703,11 +4703,14 @@ PlanckStatus ResolveSynergyEndpoint(PlanckToken owner,PlanckToken lease,const Pl
             if(!body||body->getWorld()!=world->world.val())continue;
             if(index++!=endpoint.body.index)continue;
             PlanckNativeEndpoint native{};native.size=sizeof(native);native.phase=PLANCK_PHASE_MAIN;
-            native.rigidBody=reinterpret_cast<uintptr_t>(body);native.world=reinterpret_cast<uintptr_t>(world->world.val());
+            PlanckSynergy::BodySample live;
+            live.lineage = reinterpret_cast<uintptr_t>(ragdoll);
+            CaptureSynergyGeometry(live, body);
+            native.rigidBody=live.identity;native.world=reinterpret_cast<uintptr_t>(world->world.val());
             native.worldPosition=SynergyVector(HkVectorToNiPoint(body->getPosition()));
             for(int j=0;j<4;++j)native.worldRotation[j]=body->getRotation().m_vec(j);
             return PlanckSynergy::VisitResolvedEndpoint(owner,lease,reinterpret_cast<uintptr_t>(actor->GetNiNode()),
-                reinterpret_cast<uintptr_t>(body),reinterpret_cast<uintptr_t>(ragdoll),native,visitor,context);
+                live,native,visitor,context);
         }
     }
     return PLANCK_STALE;

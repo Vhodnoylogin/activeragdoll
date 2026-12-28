@@ -129,6 +129,15 @@ attachment on invalidation or reset. A deferred event gap can hide an invalidati
 so reacquire evidence before further use. If lease removal reports `PLANCK_BUSY`,
 keep its token and retry after the current visitor returns.
 
+The visitor compares a fresh capture under the world lock with the published
+body. A changed world, shape address, capsule dimensions or list contents
+returns `PLANCK_STALE` before the callback. A moving body can still be visited.
+Its position and rotation come from the visit, while the sample and geometry
+revision identify the publication against which the visit was checked.
+After a successful capsule replacement PLANCK reads back the installed shape,
+checks the requested geometry and publishes its observed identity. A setter
+return alone cannot advance the revision.
+
 ## Verification and remaining work
 
 The separate [compound-capsule geometry API](compound-geometry-api.md), discovered with `GetApiFunction(5)`, adds coherent child snapshots and atomic existing-list fitting requests. It complements direct capsule adoption without changing the revision-2 table. It supports bounded capsule-only lists with independently cloned wrappers; arbitrary new topology or a mixed-shape editor is not advertised.
