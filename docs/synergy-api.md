@@ -122,6 +122,13 @@ Request `GetApiFunction(3)` to obtain the version-1 [PlanckPhysicalInteropAPI](.
 
 This privileged callback is for compatible HIGGS/Havok adapters. Engine addresses are valid only until it returns: no caching, freeing, serialization or later dereference. HIGGS may create its own constraint or acquire its own qualified native reference in that visit, and must retire dependent work when `ENDPOINT_INVALIDATED` or reset arrives. A retained reference keeps memory alive, not membership in a world. No inventory/gameplay calls, waiting, further graph/world acquisitions or recursive bridge calls are permitted. The visitor must not throw. Endpoint/client removal returns `BUSY` until a currently admitted visitor returns; only successful drainage permits unloading its code/context.
 
+Use `PlanckSupportsAttachmentVisits` with the two returned tables before registering a
+persistent attachment client. This checks the service prefixes, including event and
+lease operations. It cannot predict the current world or thread. Stop applying an
+attachment on invalidation or reset. A deferred event gap can hide an invalidation,
+so reacquire evidence before further use. If lease removal reports `PLANCK_BUSY`,
+keep its token and retry after the current visitor returns.
+
 ## Verification and remaining work
 
 The separate [compound-capsule geometry API](compound-geometry-api.md), discovered with `GetApiFunction(5)`, adds coherent child snapshots and atomic existing-list fitting requests. It complements direct capsule adoption without changing the revision-2 table. It supports bounded capsule-only lists with independently cloned wrappers; arbitrary new topology or a mixed-shape editor is not advertised.

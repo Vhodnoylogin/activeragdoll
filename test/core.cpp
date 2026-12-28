@@ -185,6 +185,22 @@ void PhysicalBridge(){
     PlanckEndpointQuery q{sizeof(q),0,body.body,{0,0,.2f},0};
     assert(api->AcquireAttachmentEndpoint(c,&q,&e)==PLANCK_OK);
     const auto* bridge=GetPhysicalInteropAPI();assert(bridge->version==1&&bridge->size==16);
+    assert(PlanckSupportsAttachmentVisits(api,bridge));
+    auto legacy=*api;
+    legacy.size=offsetof(PlanckSynergyAPI,ReleaseLease)+sizeof(legacy.ReleaseLease);
+    legacy.CopyActorPhysics=nullptr;
+    legacy.capabilities=PLANCK_CAP_ENDPOINTS;
+    assert(PlanckSupportsAttachmentVisits(&legacy,bridge));
+    --legacy.size;
+    assert(!PlanckSupportsAttachmentVisits(&legacy,bridge));
+    legacy=*api;legacy.ReleaseLease=nullptr;
+    assert(!PlanckSupportsAttachmentVisits(&legacy,bridge));
+    legacy=*api;legacy.capabilities&=~PLANCK_CAP_ENDPOINTS;
+    assert(!PlanckSupportsAttachmentVisits(&legacy,bridge));
+    auto truncated=*bridge;--truncated.size;
+    assert(!PlanckSupportsAttachmentVisits(api,&truncated));
+    truncated=*bridge;truncated.WithAttachmentEndpoint=nullptr;
+    assert(!PlanckSupportsAttachmentVisits(api,&truncated));
     auto visit=+[](const PlanckNativeEndpoint* n,void* value)->PlanckStatus{
         assert(n->rigidBody==100&&n->world==888&&n->endpoint.localPoint.z==.2f&&n->sample);
         ++*static_cast<unsigned*>(value);return PLANCK_OK;
