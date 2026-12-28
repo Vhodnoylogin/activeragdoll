@@ -222,7 +222,8 @@ void InvalidationDuringPolicy(){
         PlanckHitSnapshot copied{sizeof(copied)};
         PlanckHitEvidence evidence{sizeof(evidence)};
         assert(api->CopyHitSnapshot(c,h.hitId,&copied)==PLANCK_OK);
-        assert(copied.outcome==(invoked?PLANCK_HIT_ALLOWED:PLANCK_HIT_CANCELLED));
+        const uint32_t expectedOutcome = invoked ? PLANCK_HIT_ALLOWED : PLANCK_HIT_CANCELLED;
+        assert(copied.outcome == expectedOutcome);
         assert(GetHitApplicationAPI()->CopyEvidence(c,h.hitId,&evidence)==PLANCK_OK);
         assert(!evidence.contactId&&static_cast<bool>(evidence.facts&PLANCK_HANDLER_INVOKED)==invoked);
         assert(terminal.count==i+1);
